@@ -1,7 +1,8 @@
 """Bounded POSIX CDC transport and strict, artifact-parameterized diagnostics.
 
-Of the commands this transport sends, only ``bootloader`` is disruptive.
-It is sent once, never retried, and a local
+The diagnostic command method is read-only. Explicit ``failsafe`` operations
+can arm a local reboot deadline; ``bootloader`` enters ROM.
+Bootloader is sent once, never retried, and a local
 acceptance reply is not proof of ROM enumeration. Keep the context open through
 all PICOBOOT operations and normal application reboot, matching the successful
 macOS diagnostic. This lifetime alone has not resolved the observed USB timeout.
@@ -245,12 +246,39 @@ class Console:
 
     def command(self, text: str, timeout=None) -> bytes:
         require(not self.bootloader_sent, "no further commands after bootloader request")
-        require(text in ("help", "status", "history", "link")
+        require(text in ("help", "status", "history", "link", "crash", "crash brief", "bench status", "bench paste status")
                 or re.fullmatch(r"history (?:[1-9]|[1-5][0-9]|6[0-4])", text) is not None
                 or re.fullmatch(r"verify (?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,2}) [0-9a-f]{8}", text) is not None,
                 "unsupported diagnostic command")
         if text.startswith("verify "):
             encoded_build(text.split()[1])
+        return self._exchange(text, timeout)
+
+    def failsafe(self, operation, *, seconds=None, boot=None, token=None):
+        """Explicit local reboot protection; callers pin identity before arming.
+
+        No retries or renewals. If an acknowledgement is lost, assume armed
+        until a fresh status or observed board reboot resolves the uncertainty.
+        """
+        if operation == 'status':
+            require(seconds is None and boot is None and token is None, 'status takes no arguments')
+            command = 'failsafe status'
+        elif operation == 'arm':
+            require(type(seconds) is int and 5 <= seconds <= 300 and boot is None and token is None,
+                    'arm requires integer seconds in 5..300')
+            command = f'failsafe arm {seconds}'
+        elif operation == 'cancel':
+            require(seconds is None, 'cancel takes no duration')
+            boot = hex_value(boot, 16, 'failsafe boot')
+            token = hex_value(token, 8, 'failsafe token')
+            require(int(token, 16) != 0, 'cancel requires a nonzero arm token')
+            command = f'failsafe cancel {boot}:{token}'
+        else:
+            raise ProtocolError('unsupported failsafe operation')
+        return parse_failsafe(self._exchange(command), command)
+
+    def _exchange(self, text, timeout=None):
+        require(not self.bootloader_sent, "no further commands after bootloader request")
         duration = self.timeout if timeout is None else timeout
         require(isinstance(duration, (int, float)) and math.isfinite(duration) and duration > 0,
                 "command timeout must be positive and finite")
@@ -351,6 +379,29 @@ def parse_status(raw) -> dict:
     return {"boards": boards, "local": next(iter(boards)), "peer": peer, "verification": "available"}
 
 
+def parse_failsafe(raw, command) -> dict:
+    lines = frame_body(raw, command, 'failsafe')
+    require(len(lines) == 2, 'unexpected failsafe rows')
+    identity = ordered_fields(lines[0], ('board', 'board_id', 'boot'))
+    require(identity['board'] in ('A', 'B'), 'invalid failsafe role')
+    identity['board_id'] = hex_value(identity['board_id'], 16, 'failsafe UID').upper()
+    identity['boot'] = hex_value(identity['boot'], 16, 'failsafe boot')
+    state = ordered_fields(lines[1], ('result', 'state', 'token', 'remaining_ms'))
+    require(state['result'] in ('ok', 'busy', 'invalid', 'stale', 'expired'), 'invalid failsafe result')
+    require(state['state'] in ('disarmed', 'armed', 'expired'), 'invalid failsafe state')
+    state['token'] = hex_value(state['token'], 8, 'failsafe token')
+    state['remaining_ms'] = decimal(state['remaining_ms'], 300000, 'failsafe remaining time')
+    require((state['state'] == 'armed') == (state['remaining_ms'] > 0), 'inconsistent failsafe time')
+    require(state['state'] == 'disarmed' or int(state['token'], 16) != 0, 'missing arm token')
+    require(state['result'] != 'expired' or state['state'] == 'expired', 'inconsistent expiry')
+    if state['result'] == 'ok':
+        if command.startswith('failsafe arm '):
+            require(state['state'] == 'armed', 'successful arm must be armed')
+        if command.startswith('failsafe cancel '):
+            require(state['state'] == 'disarmed', 'successful cancel must be disarmed')
+    return {**identity, **state}
+
+
 def parse_link(raw) -> dict:
     """Short local register observation, sequential reads, not a health verdict."""
     text = normalized(raw)
@@ -382,6 +433,8 @@ def validate_help(raw, require_bootloader=True):
                  expected + ["bootloader", "config"],
                  expected + ["bootloader", "config", "clipboard"]]
     supported += [["help", "status", "link", "history", "verify", "bootloader", "config", "clipboard"]]
+    supported += [supported[-1] + ['failsafe']]
+    supported += [supported[-1] + ['crash']]
     require(commands in supported + ([] if require_bootloader else [expected]),
             "unexpected help command list")
     phrases = ["GAP", "full 256KiB firmware including metadata; configuration excluded",
@@ -399,6 +452,13 @@ def validate_help(raw, require_bootloader=True):
     if "clipboard" in commands:
         require("  clipboard <session>   Local binary clipboard helper; close to release port." in lines,
                 "misleading clipboard help")
+    if 'failsafe' in commands:
+        require('  failsafe status|arm <5..300>|cancel <boot:token>  Local reboot timer.' in lines,
+                'missing local failsafe command grammar')
+    if 'crash' in commands:
+        require(any(line in lines for line in ('  crash  Previous watchdog record; local, read-only.',
+                    '  crash [brief]  Previous watchdog record; local, read-only.')),
+                'missing local crash command grammar')
     for phrase in phrases:
         require(any(phrase in line for line in lines), f"missing help explanation: {phrase}")
 
@@ -515,7 +575,7 @@ def _parse_transfer_event(name, rest):
 
 # Fixed metadata labels; never accept clipboard data or arbitrary diagnostic fields.
 CLIPBOARD_PHASES = ('trigger', 'admitted', 'rejected', 'pull', 'offer', 'grant', 'release', 'helper_open', 'helper_close', 'helper_request', 'helper_result', 'payload_ready', 'typing', 'done', 'cancelled')
-CLIPBOARD_REASONS = ('none', 'uninitialized', 'host_disconnected', 'suspended', 'config_mode', 'maintenance', 'update_active', 'focus_invalid', 'led_unknown', 'caps_on', 'busy', 'helper_missing', 'input_held', 'counter_limit', 'non_bare', 'incomplete_report', 'focus_changed', 'usb_changed', 'helper_expired', 'peer_expired', 'deadline', 'physical_input', 'helper_closed', 'peer_restarted', 'protocol', 'binding', 'stale', 'empty', 'non_text', 'oversize', 'unsupported', 'unavailable', 'peer_cancelled', 'payload_invalid', 'host_reset')
+CLIPBOARD_REASONS = ('none', 'uninitialized', 'host_disconnected', 'suspended', 'config_mode', 'maintenance', 'update_active', 'focus_invalid', 'led_unknown', 'caps_on', 'busy', 'helper_missing', 'input_held', 'counter_limit', 'non_bare', 'incomplete_report', 'focus_changed', 'usb_changed', 'helper_expired', 'peer_expired', 'deadline', 'physical_input', 'helper_closed', 'peer_restarted', 'protocol', 'binding', 'stale', 'empty', 'non_text', 'oversize', 'unsupported', 'unavailable', 'peer_cancelled', 'payload_invalid', 'host_reset', 'data_state', 'data_order', 'data_crc', 'control_order')
 
 
 def _parse_event(text):

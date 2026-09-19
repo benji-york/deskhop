@@ -36,7 +36,7 @@ static bool request_graceful_reboot(device_t *state, bool notify_peer) {
     while (true) {
         firmware_update_lock();
 
-        if (state->fw.upgrade_in_progress || state->fw.image_dirty || state->maintenance_reserved) {
+        if (state->fw.upgrade_in_progress || state->fw.image_dirty || state->maintenance_reserved || state->failsafe.armed) {
             firmware_update_unlock();
             return false;
         }
@@ -113,7 +113,7 @@ void screen_border_hotkey_handler(device_t *state, hid_keyboard_report_t *report
    Physical BOOTSEL still provides the usual UF2 recovery drive. */
 void fw_upgrade_hotkey_handler_A(device_t *state, hid_keyboard_report_t *report) {
     firmware_update_lock();
-    if (state->maintenance_reserved) {
+    if (state->maintenance_reserved || state->failsafe.armed) {
         firmware_update_unlock();
         return;
     }
@@ -124,7 +124,7 @@ void fw_upgrade_hotkey_handler_A(device_t *state, hid_keyboard_report_t *report)
 /* This key combo puts board B in firmware upgrade mode */
 void fw_upgrade_hotkey_handler_B(device_t *state, hid_keyboard_report_t *report) {
     firmware_update_lock();
-    if (state->maintenance_reserved) {
+    if (state->maintenance_reserved || state->failsafe.armed) {
         firmware_update_unlock();
         return;
     }
@@ -230,7 +230,7 @@ void disable_screensaver_hotkey_handler(device_t *state, hid_keyboard_report_t *
 /* Put the device into a special configuration mode */
 void config_enable_hotkey_handler(device_t *state, hid_keyboard_report_t *report) {
     firmware_update_lock();
-    if (state->maintenance_reserved) {
+    if (state->maintenance_reserved || state->failsafe.armed) {
         firmware_update_unlock();
         return;
     }
@@ -439,7 +439,7 @@ void handle_output_select_sync_msg(uart_packet_t *packet, device_t *state) {
 /* Apply the same disk-free maintenance mode to the peer request. */
 void handle_fw_upgrade_msg(uart_packet_t *packet, device_t *state) {
     firmware_update_lock();
-    if (state->maintenance_reserved) {
+    if (state->maintenance_reserved || state->failsafe.armed) {
         firmware_update_unlock();
         return;
     }
@@ -538,6 +538,13 @@ void handle_toggle_gaming_msg(uart_packet_t *packet, device_t *state) {
     state->gaming_mode = packet->data[0];
 }
 
+/* Keep configuration and firmware-transfer handlers compact in the RAM image.
+ * Input routing above and selection below retain their existing compilation. */
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize ("Os")
+#endif
+
 /* Process api communication messages */
 void handle_api_msgs(uart_packet_t *packet, device_t *state) {
     uint8_t value_idx = packet->data[0];
@@ -583,7 +590,7 @@ void handle_request_byte_msg(uart_packet_t *packet, device_t *state) {
     firmware_update_lock();
 
     /* Never expose a slot while this board is replacing or repairing it. */
-    if (state->reboot_requested || state->fw.upgrade_in_progress || state->maintenance_reserved) {
+    if (state->reboot_requested || state->fw.upgrade_in_progress || state->maintenance_reserved || state->failsafe.armed) {
         firmware_update_unlock();
         return;
     }
@@ -685,7 +692,7 @@ static void begin_firmware_pull(device_t *state,
 
 /* Process a request to read a firmware package from flash */
 static void handle_heartbeat_msg_locked(uart_packet_t *packet, device_t *state) {
-    if (state->reboot_requested || state->maintenance_reserved)
+    if (state->reboot_requested || state->maintenance_reserved || state->failsafe.armed)
         return;
 
     uint16_t other_running_version = packet->data16[0];
@@ -771,6 +778,10 @@ void handle_heartbeat_msg(uart_packet_t *packet, device_t *state) {
  * ==================================================== */
 
 /* Update output variable, set LED on/off and notify the other board so they are in sync. */
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options
+#endif
+
 void set_active_output(device_t *state, uint8_t new_output) {
     if (new_output >= NUM_SCREENS)
         return;

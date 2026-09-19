@@ -6,7 +6,7 @@ SOURCES = ['defaults', 'constants', 'protocol', 'hid_parser', 'hid_report', 'key
            'mouse', 'reboot_hotkey', 'screensaver_policy', 'zoom_tracker', 'zoom',
            'tasks', 'handlers', 'led', 'uart', 'usb', 'usb_descriptors', 'utils',
            'fw_update', 'config_migration', 'selection']
-OPTIONAL_SOURCES = ['keyboard_sync', 'peer_status', 'diagnostic_peer', 'history', 'diagnostic_history',
+OPTIONAL_SOURCES = ['test_rig', 'crash_record', 'diagnostic_crash', 'failsafe', 'keyboard_sync', 'peer_status', 'diagnostic_peer', 'history', 'diagnostic_history',
                     'peer_history', 'diagnostic_peer_history', 'diagnostic_runtime', 'peer_observation',
                     'verification', 'peer_verify', 'diagnostic_verify', 'diagnostic_transport', 'maintenance',
                     'fw_batch', 'firmware_batch', 'config_confirm', 'clipboard', 'clipboard_state']
@@ -33,7 +33,7 @@ def extract_tasks(main):
     return per_core
 
 
-def build(output, source_root=ROOT, coverage=False, executable=None, sanitize=False):
+def build(output, source_root=ROOT, coverage=False, executable=None, sanitize=False, bench=False):
     output = pathlib.Path(output).resolve(); output.parent.mkdir(parents=True, exist_ok=True)
     main = (source_root/'src/main.c').read_text()
     per_core = extract_tasks(main)
@@ -55,6 +55,7 @@ def build(output, source_root=ROOT, coverage=False, executable=None, sanitize=Fa
     if coverage: flags += ['-fprofile-instr-generate', '-fcoverage-mapping']
     if platform.system() != 'Darwin': flags += ['-Wl,-Bsymbolic', '-Wl,-z,defs']
     if sanitize: flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
+    if bench: flags += ['-DDH_TEST_RIG=1']
     # Historical baseline images predate the diagnostic bridge. Compile the
     # real queue/protocol code only when the selected source tree owns it.
     if (source_root/'src/diagnostic_verify.c').exists():
@@ -63,6 +64,8 @@ def build(output, source_root=ROOT, coverage=False, executable=None, sanitize=Fa
             flags += ['-DSIM_HAS_VERIFY_RECHECK_PENDING=1']
     if (source_root/'src/diagnostic_runtime.c').exists():
         flags += ['-DSIM_HAS_DIAGNOSTIC_RUNTIME=1']
+    if (source_root/'src/diagnostic_crash.c').exists():
+        flags += ['-DDH_CRASH_RECORD=1', '-DDH_CRASH_HOST_TEST=1']
     if (source_root/'src/diagnostic_peer.c').exists():
         flags += ['-DSIM_HAS_DIAGNOSTIC_PEER=1']
     if (source_root/'src/diagnostic_history.c').exists():

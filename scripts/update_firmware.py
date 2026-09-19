@@ -34,7 +34,8 @@ def recipe(args):
     return {'schema': 1, 'tier': args.tier, 'build_dir': str(args.build_dir.resolve()),
             'toolchain_dir': str(args.toolchain_dir.resolve()) if args.toolchain_dir else None,
             'python': sys.executable, 'jobs': args.jobs,
-            'cmake_options': ['-DDH_CONSOLE=ON', '-DDH_DEBUG=OFF', '-DDH_DEBUG_CDC_FLASH=OFF']}
+            'cmake_options': ['-DDH_CONSOLE=ON', '-DDH_DEBUG=OFF', '-DDH_DEBUG_CDC_FLASH=OFF',
+                              '-DDH_TEST_RIG=' + ('ON' if getattr(args, 'test_rig', False) else 'OFF')]}
 
 
 def run_check(name, argv, directory, env, timeout):
@@ -202,6 +203,7 @@ def parser():
     prepare_parser.add_argument('--jobs', type=int, default=4)
     prepare_parser.add_argument('--toolchain-dir', type=Path)
     prepare_parser.add_argument('--force', action='store_true', help='rerun tests/build instead of reusing an exact candidate')
+    prepare_parser.add_argument('--test-rig', action='store_true', help='Build bounded serial-only UART/paste bench commands; default off')
     for command, help_text in [('plan', 'print candidate and intended actions; no hardware access'),
                                ('flash', 'perform one verified upgrade (writes hardware)'),
                                ('verify', 'read-only diagnostics of both running Picos; no flash or reboot')]:

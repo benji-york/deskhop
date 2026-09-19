@@ -3,12 +3,14 @@ cmake_minimum_required(VERSION 3.6)
 ## Version Configuration.
 ## Define e.g. 0.72 as major 0 and minor 72
 set(VERSION_MAJOR 0)
-set(VERSION_MINOR 118)
+set(VERSION_MINOR 128)
 
 ## Release Type Selection
 option(DH_DEBUG "Build a debug version" OFF)
 option(DH_DEBUG_CDC_FLASH "Enable CDC command to trigger bootloader mode" OFF)
 option(DH_CONSOLE "Enable the read-only USB diagnostic console" ON)
+option(DH_CRASH_RECORD "Retain bounded task/transport observations across watchdog resets" ON)
+option(DH_TEST_RIG "Enable bounded, deadline-guarded UART bench traffic (no HID injection)" OFF)
 if (DH_DEBUG_CDC_FLASH AND (DH_CONSOLE OR NOT DH_DEBUG))
   message(FATAL_ERROR "DH_DEBUG_CDC_FLASH requires DH_DEBUG=ON and DH_CONSOLE=OFF")
 endif()
@@ -59,6 +61,10 @@ target_include_directories(Pico-PIO-USB PRIVATE ${PICO_PIO_USB_DIR})
 set(COMMON_SOURCES
   ${SRC_DIR}/usb_descriptors.c
   ${SRC_DIR}/console.c
+  ${SRC_DIR}/failsafe.c
+  ${SRC_DIR}/crash_record.c
+  ${SRC_DIR}/diagnostic_crash.c
+  ${SRC_DIR}/test_rig.c
   ${SRC_DIR}/clipboard.c
   ${SRC_DIR}/clipboard_state.c
   ${SRC_DIR}/clipboard_cdc.c
@@ -109,12 +115,17 @@ set(COMMON_SOURCES
 # These bounded control paths run at human/serial rates. Size optimization
 # preserves scarce copy-to-RAM space without changing latency-critical HID.
 set_source_files_properties(${SRC_DIR}/clipboard.c ${SRC_DIR}/clipboard_state.c
-  ${SRC_DIR}/clipboard_cdc.c ${SRC_DIR}/console.c
+  ${SRC_DIR}/clipboard_cdc.c ${SRC_DIR}/console.c ${SRC_DIR}/failsafe.c
+  ${SRC_DIR}/crash_record.c ${SRC_DIR}/diagnostic_crash.c
+  ${SRC_DIR}/test_rig.c
+  ${SRC_DIR}/setup.c
   ${SRC_DIR}/history.c ${SRC_DIR}/diagnostic_history.c ${SRC_DIR}/diagnostic_peer_history.c
   ${SRC_DIR}/diagnostic_peer.c ${SRC_DIR}/diagnostic_runtime.c ${SRC_DIR}/peer_observation.c
   ${SRC_DIR}/diagnostic_verify.c ${SRC_DIR}/diagnostic_transport.c
   ${SRC_DIR}/config_confirm.c ${SRC_DIR}/maintenance.c
   ${SRC_DIR}/fw_batch.c ${SRC_DIR}/firmware_batch.c
+  ${SRC_DIR}/fw_update.c ${SRC_DIR}/config_migration.c
+  ${SRC_DIR}/verification.c ${SRC_DIR}/ramdisk.c
   ${SRC_DIR}/peer_history.c ${SRC_DIR}/peer_status.c ${SRC_DIR}/peer_verify.c
   PROPERTIES COMPILE_OPTIONS "-Os")
 
@@ -161,6 +172,9 @@ target_compile_definitions(${binary}
     VERSION_MAJOR=${VERSION_MAJOR}
     VERSION_MINOR=${VERSION_MINOR}
     DH_CONSOLE=$<BOOL:${DH_CONSOLE}>
+    DH_CRASH_RECORD=$<BOOL:${DH_CRASH_RECORD}>
+    DH_TEST_RIG=$<BOOL:${DH_TEST_RIG}>
+    DH_TEST_RIG_SCRATCH=1
     PIO_USB_USE_TINYUSB=${PIO_USE_TINYUSB}
     PIO_USB_DP_PIN_DEFAULT=${DP_PIN_DEFAULT}
     __disk_file_path__="${DISK_BIN}"

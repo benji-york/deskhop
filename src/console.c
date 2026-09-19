@@ -12,6 +12,9 @@
 #include "diagnostic_transport.h"
 #include "diagnostic_verify.h"
 #include "maintenance.h"
+#include "failsafe.h"
+#include "diagnostic_crash.h"
+#include "test_rig.h"
 #include "tusb.h"
 
 #if DH_CONSOLE && CFG_TUD_CDC
@@ -74,6 +77,10 @@ static void release_history_peer(void) {
 }
 
 void console_disconnect(void) {
+#if DH_TEST_RIG
+    test_rig_stop(); /* Recovery deadline deliberately survives controller loss. */
+    test_clip_stop();
+#endif
     clipboard_cdc_close(console.now_us);
     console.clipboard_mode = false;
     if (console.bootloader_active)
@@ -455,8 +462,17 @@ static void append_history_row(const peer_history_snapshot_t *snapshot, unsigned
         break;
     case HISTORY_CLIPBOARD: {
 #define CLIP_DIAG_NAME(name, text) text,
+#if DH_TEST_RIG && defined(DH_TEST_RIG_SCRATCH)
+        /* Immutable diagnostic pointers use spare scratch Y in bench images.
+         * Keep the UART ring location and main runtime reserve unchanged. */
+        static const char *const phases[] __attribute__((section(".scratch_y.clipboard_labels")))
+            = {CLIPBOARD_DIAGNOSTIC_PHASES(CLIP_DIAG_NAME)};
+        static const char *const reasons[] __attribute__((section(".scratch_y.clipboard_labels")))
+            = {CLIPBOARD_DIAGNOSTIC_REASONS(CLIP_DIAG_NAME)};
+#else
         static const char *const phases[] = {CLIPBOARD_DIAGNOSTIC_PHASES(CLIP_DIAG_NAME)};
         static const char *const reasons[] = {CLIPBOARD_DIAGNOSTIC_REASONS(CLIP_DIAG_NAME)};
+#endif
 #undef CLIP_DIAG_NAME
         appendf("clipboard phase=%s reason=%s",
                 event.a < sizeof(phases) / sizeof(phases[0]) ? phases[event.a] : "invalid",
@@ -810,24 +826,174 @@ static void poll_bootloader(uint64_t now_us) {
     }
 }
 
+static bool failsafe_hex(const char *p, unsigned length, uint64_t *value) {
+    *value = 0;
+    for (unsigned i = 0; i < length; ++i) {
+        unsigned c = (unsigned char)p[i];
+        if (c >= '0' && c <= '9') c -= '0';
+        else if (c >= 'a' && c <= 'f') c = c - 'a' + 10;
+        else return false;
+        *value = (*value << 4) | c;
+    }
+    return true;
+}
+
+static void failsafe_command(uint64_t now_us) {
+    failsafe_result_t result = FAILSAFE_INVALID;
+    if (!strcmp(console.line, "failsafe status")) {
+        result = FAILSAFE_OK;
+    } else if (!strncmp(console.line, "failsafe arm ", 13)) {
+        const char *p = console.line + 13;
+        unsigned seconds;
+        if (verify_number(&p, '\0', FAILSAFE_MAX_SECONDS, &seconds))
+            result = failsafe_arm(seconds, now_us);
+    } else if (console.line_used == 41 && !strncmp(console.line, "failsafe cancel ", 16)
+               && console.line[32] == ':') {
+        uint64_t boot, token;
+        if (failsafe_hex(console.line + 16, 16, &boot)
+            && failsafe_hex(console.line + 33, 8, &token))
+            result = boot == console.boot_session ? failsafe_cancel((uint32_t)token, now_us)
+                                                  : FAILSAFE_STALE;
+    }
+    const failsafe_state_t *f = failsafe_status(now_us);
+    static const char *const results[] = {"ok", "busy", "invalid", "stale", "expired"};
+    appendf("BEGIN failsafe\r\nboard=%c board_id=%s boot=%08lx%08lx\r\n"
+            "result=%s state=%s token=%08lx remaining_ms=%lu\r\nEND failsafe\r\n",
+            console.board, console.board_id, (unsigned long)(console.boot_session >> 32),
+            (unsigned long)(uint32_t)console.boot_session, results[result],
+            f->expired ? "expired" : f->armed ? "armed" : "disarmed",
+            (unsigned long)f->token, (unsigned long)failsafe_remaining_ms(now_us));
+}
+
+#if DH_TEST_RIG
+static TEST_RIG_CODE void paste_bench_command(uint64_t now_us) {
+        bool accepted = !strcmp(console.line, "bench paste status");
+        bool capture = console.line_used == 45 && !strncmp(console.line, "bench paste capture ", 20);
+        bool tap = console.line_used == 43 && !strncmp(console.line, "bench paste tap ", 16)
+            && (console.line[16] == 'A' || console.line[16] == 'B') && console.line[17] == ' ';
+        if (capture || tap) {
+            unsigned start = capture ? 20 : 18;
+            uint64_t boot, token;
+            if (console.line[start + 16] == ':'
+                && failsafe_hex(console.line + start, 16, &boot)
+                && failsafe_hex(console.line + start + 17, 8, &token)
+                && boot == console.boot_session)
+                accepted = capture ? test_clip_capture((uint32_t)token, now_us)
+                    : test_clip_schedule(console.line[16] - 'A', (uint32_t)token, now_us);
+        }
+        test_clip_status_t r = test_clip_status();
+        appendf("BEGIN paste\r\nboard=%c board_id=%s boot=%08lx%08lx\r\n"
+                "result=%s sink=%lu pending=%lu taps=%lu reports=%lu hash=%08lx down=%lu active=%lu output=%c\r\nEND paste\r\n",
+                console.board, console.board_id, (unsigned long)(console.boot_session >> 32),
+                (unsigned long)(uint32_t)console.boot_session, accepted ? "ok" : "rejected",
+                (unsigned long)r.sink, (unsigned long)r.pending, (unsigned long)r.taps,
+                (unsigned long)r.reports, (unsigned long)r.hash, (unsigned long)r.down,
+                (unsigned long)r.active, (int)('A' + r.output));
+    }
+#endif
+
+#if DH_CRASH_RECORD
+#if DH_TEST_RIG && defined(DH_TEST_RIG_SCRATCH)
+#define CRASH_BRIEF_TEXT __attribute__((section(".scratch_y.crash_brief_text")))
+__attribute__((section(".scratch_y.crash_brief"), noinline))
+#else
+#define CRASH_BRIEF_TEXT
+#endif
+static void crash_brief(void) {
+    /* Human triage uses only the immutable, startup-validated previous record.
+     * The full sealed `crash` response remains the machine evidence format. */
+    const crash_runtime_t *r = diagnostic_crash_previous();
+    static const char prefix[] CRASH_BRIEF_TEXT = "%c %s prev=";
+    static const char absent[] CRASH_BRIEF_TEXT = "none reset=%lx\r\n";
+    static const char reason[] CRASH_BRIEF_TEXT = " reset=%lx why=%s";
+    static const char transport[] CRASH_BRIEF_TEXT = " P=%lu/%lu U=%lx/%lx/%lx";
+    static const char image[] CRASH_BRIEF_TEXT = "\r\nI=%08lx T=";
+    static const char task[] CRASH_BRIEF_TEXT = "%08lx/%lx";
+    static const char dma[] CRASH_BRIEF_TEXT = " D=%02x/%02x/%02x R=%lu/%lu";
+    appendf(prefix, console.board, build);
+    if (!(r->flags & CRASH_PREVIOUS_HEADER)) {
+        appendf(absent, (unsigned long)r->reset_reason);
+        return;
+    }
+    append_version(r->previous.header.build);
+    const crash_terminal_t *t = &r->previous.terminal;
+    const char *cause = !(r->flags & CRASH_PREVIOUS_TERMINAL) ? "unknown"
+        : t->cause == CRASH_DEADLINE ? "deadline" : "core1_stale";
+    appendf(reason, (unsigned long)r->reset_reason, cause);
+    if (r->flags & CRASH_PREVIOUS_TERMINAL)
+        appendf(transport, (unsigned long)t->transport.phase_before,
+                (unsigned long)t->transport.phase_after, (unsigned long)t->transport.flags,
+                (unsigned long)t->transport.errors, (unsigned long)t->transport.dma_enabled);
+    else append(" P=? U=?");
+    appendf(image, (unsigned long)r->previous.header.image_crc);
+    for (unsigned core = 0; core < 2; ++core) {
+        const crash_breadcrumb_t *b = crash_record_latest(&r->previous, core);
+        if (core) append(",");
+        if (b) appendf(task, (unsigned long)b->task, (unsigned long)b->detail);
+        else append("-");
+    }
+    if (r->flags & CRASH_PREVIOUS_TERMINAL)
+        appendf(dma, dma_flags(&t->transport.dma[0]), dma_flags(&t->transport.dma[1]),
+                dma_flags(&t->transport.dma[2]), (unsigned long)t->transport.dma[0].remaining,
+                (unsigned long)t->transport.dma[0].dreq);
+    else append(" D=? R=?");
+    append("\r\n");
+}
+#undef CRASH_BRIEF_TEXT
+#endif
+
 static void command(uint64_t now_us) {
     console.line[console.line_used] = '\0';
     if (console.line_error == LINE_TOO_LONG) {
         append("ERROR line too long (maximum 63 characters)\r\n");
     } else if (console.line_error == LINE_INVALID) {
         append("ERROR command must contain printable ASCII characters\r\n");
-    } else if (strcmp(console.line, "help") == 0) {
+    }
+#if DH_TEST_RIG
+    else if (!strncmp(console.line, "bench paste ", 12)) {
+        paste_bench_command(now_us);
+    }
+    else if (!strncmp(console.line, "bench", 5)) {
+        bool accepted = !strcmp(console.line, "bench status");
+        /* Fixed-width hex keeps this bounded and avoids sscanf's permissive
+         * integer conversions. Boot/token must belong to the current arm. */
+        if (console.line_used == 50 && !strncmp(console.line, "bench uart ", 11)
+            && console.line[15] == ' ' && console.line[24] == ' '
+            && console.line[41] == ':') {
+            uint64_t count, interval, boot, token;
+            if (failsafe_hex(console.line + 11, 4, &count)
+                && failsafe_hex(console.line + 16, 8, &interval)
+                && failsafe_hex(console.line + 25, 16, &boot)
+                && failsafe_hex(console.line + 42, 8, &token)
+                && boot == console.boot_session)
+                accepted = test_rig_start((uint32_t)count, (uint32_t)interval,
+                                         (uint32_t)token, now_us);
+        }
+        test_rig_status_t r = test_rig_status();
+        appendf("BEGIN bench\r\nboard=%c board_id=%s boot=%08lx%08lx\r\n"
+                "result=%s remaining=%lu sent=%lu received=%lu gaps=%lu\r\nEND bench\r\n",
+                console.board, console.board_id, (unsigned long)(console.boot_session >> 32),
+                (unsigned long)(uint32_t)console.boot_session, accepted ? "ok" : "rejected",
+                (unsigned long)r.remaining, (unsigned long)r.sent,
+                (unsigned long)r.received, (unsigned long)r.gaps);
+    }
+#endif
+    else if (strcmp(console.line, "help") == 0) {
         append("BEGIN help\r\n"
                "DeskHop console - diagnostics and disruptive maintenance.\r\n"
                "\r\n"
-               "  help  Show help.\r\n"
-               "  status  Build, cores, update.\r\n"
-               "  link [watch]  Local UART/DMA; watch 60s, Ctrl-C stops.\r\n"
-               "  history [count]  Recent events (default 16; 1..64 per board).\r\n"
-               "  verify <build> <crc32>  Check images.\r\n"
+               "  help\r\n"
+               "  status\r\n"
+               "  link [watch]  UART/DMA; 60s, Ctrl-C stops.\r\n"
+               "  history [count]  Events (1..64; default 16).\r\n"
+               "  verify <build> <crc32>\r\n"
                "  bootloader A|B DISRUPTIVE: selected board enters disk-free USB ROM.\r\n"
                "  config DISRUPTIVE: connected board enters configuration mode.\r\n"
                "  clipboard <session>   Local binary clipboard helper; close to release port.\r\n"
+               "  failsafe status|arm <5..300>|cancel <boot:token>  Local reboot timer.\r\n"
+#if DH_CRASH_RECORD
+               "  crash [brief]  Previous watchdog record; local, read-only.\r\n"
+#endif
                "\r\n"
                "Diagnostics are read-only. Status/history/verify query both boards\r\n"
                "with bounded peer timeouts; link is local only.\r\n"
@@ -835,11 +1001,32 @@ static void command(uint64_t now_us) {
                "on the target's USB-connected computer; peer acceptance is not boot proof.\r\n"
                "Core counts are checkpoints; peer progress compares status queries.\r\n"
                "History is volatile; event ages align approximately.\r\n"
-               "GAP means unavailable capture data or older peer support.\r\n"
+               "GAP means unavailable data.\r\n"
                "Verify CRC: full 256KiB firmware including metadata; configuration excluded.\r\n"
                "PASS describes a fresh scan; rerun verify after changes.\r\n"
                "Status image CRC is boot metadata only.\r\n"
                "END help\r\n");
+#if DH_CRASH_RECORD
+    } else if (!strcmp(console.line, "crash brief")) {
+        crash_brief();
+    } else if (!strcmp(console.line, "crash")) {
+        const crash_runtime_t *r = diagnostic_crash_previous();
+        appendf("BEGIN crash\r\nboard=%c board_id=%s boot=%08lx%08lx\r\n"
+                "reset_reason=%08lx flags=%08lx words=",
+                console.board, console.board_id, (unsigned long)(console.boot_session >> 32),
+                (unsigned long)(uint32_t)console.boot_session,
+                (unsigned long)r->reset_reason, (unsigned long)r->flags);
+        /* Previous data is immutable for this boot, sanitized on startup, and
+         * consists solely of fixed-width diagnostic words. No live lock needed. */
+        for (unsigned offset = 0; offset < sizeof(r->previous); offset += 4) {
+            uint32_t word;
+            memcpy(&word, (const uint8_t *)&r->previous + offset, sizeof(word));
+            appendf("%08lx", (unsigned long)word);
+        }
+        append("\r\nEND crash\r\n");
+#endif
+    } else if (!strcmp(console.line, "failsafe") || !strncmp(console.line, "failsafe ", 9)) {
+        failsafe_command(now_us);
     } else if (strncmp(console.line, "clipboard", 9) == 0) {
         uint64_t session = 0;
         bool valid = console.line_used == 26 && console.line[9] == ' ';

@@ -6,11 +6,94 @@ the coupled Sofle/QMK firmware, how to build and deploy both, and the failure
 modes already diagnosed. It is intentionally more specific than the upstream
 README.
 
-Snapshot: 2026-09-17
+Snapshot: 2026-09-18
 
-## Current deployment: v0.118; A-to-B paste confirmed
+## Current issue: recurring L3-V failures on B
 
-Both boards now run image-verified v0.118 (slot CRC `cbe34825`) after all 74
+Latest update, 2026-09-19: another paste failure occurred on the original Mac B
+after the successful guarded trial. A remains live, B's peer diagnostics time
+out, and A reports UART framing/break flags. A's complete event ring is saved.
+B's USB tree shows `RP2 Boot` with no DeskHop and its LED is on, confirming ROM
+bootloader mode. Adjacent L3-B enters that mode; the triggering event is not
+logged. Armed failsafes block that shortcut, so guarded tests differ here. See the
+[v0.128 incident record](docs/testing/original-host-failure-v128.md). Do not treat
+the earlier passing trials as closure of this issue.
+
+On 2026-09-18 the user reports frequent B failures with occasional successful
+pastes. The earlier successful v0.118 trial is not a reliability acceptance or
+a confirmed fix. The user requested an autonomous harness/jig/observability and
+injection plan. Both computer-facing USB cables can move to Mac A; no spare
+Pico or debug probe is available, and no code may run on Mac B. The staged
+[investigation plan](docs/testing/clipboard-race-investigation.md) starts with
+the existing hardware and specifies explicit capture/recovery gates. It is a
+staged investigation; the first deployed recovery slice is recorded below.
+
+The user additionally requested a serial-armed reboot timeout to reduce manual
+power cycles. The first firmware slice in the plan is now an independent,
+one-shot deadline on each Pico, verified before a trial and enforced through
+every hardware-watchdog feed path. USB/link/controller loss must not cancel it;
+successful trials explicitly cancel it. Deployed v0.119 implements this facility.
+Both boards passed cancellation and 20 automatic deadline/reconnection cycles
+with both serial sessions closed; no manual reset or power cycle was needed.
+Deliberate hardware core hangs and recovery from the original fault remain
+unverified. Its ARM build and all
+75 deep checks pass, including the new native/USB/paired failsafe contracts.
+This is recovery infrastructure, not a fix for the clipboard failure.
+
+Both computer-facing USB cables are now connected to this Mac. On 2026-09-18,
+B's direct console at `/dev/cu.usbmodem103` confirmed UID `E6654854577F2330`;
+A remains at `/dev/cu.usbmodem21203`, UID `E6654854574C3E30`. Both initially reported v0.118
+and advancing cores, with peer communication available. The helper retained
+ownership of A while B supplied the read-only baseline and full available
+history: `build/tests/both-usb-baseline-20260918T210645Z/`. This check did not
+flash, reboot or trigger clipboard input. Subsequently both boards were upgraded
+to v0.119, with fresh full-slot CRC `237dfb22` verified on both and B settings
+unchanged. See [deployment and recovery evidence](docs/testing/failsafe-v119.md).
+Both were subsequently upgraded to v0.120 (full-slot CRC `ac8213e5`), adding a retained task/UART/DMA
+recorder. All 83 deep checks and the ARM build passed. Cancellation plus three
+paired deadline recoveries preserved valid records from the exact preceding
+boots/images. See [the recorder acceptance record](docs/testing/recorder-v120.md).
+The helper was restored with expected build `0.120`; PID 75145 owns A and peer
+history confirms its handshake. Existing port/UID/resume preferences and login
+registration were preserved. Original-fault reproduction remains outstanding.
+
+The v0.122 image had full-slot CRC `2f3f6f9c`, metadata CRC
+`3bb6ea59`. The normal helper was restarted with expected build `0.122` at that stage.
+The Input Monitoring approach was abandoned at the user's request; DeskHop Rig
+remains off in that permission pane. Serial-only UART trials passed 1000 and
+8000 frames in both directions. Denser traffic lost exactly one receive ring
+while both cores stayed live; it did not reproduce the original crash. All six
+trials recovered automatically. See [the UART evidence](docs/testing/uart-bench-v121.md).
+The current deployed image is v0.128 (slot CRC `a2bb9aa6`, metadata CRC
+`aad534c1`). The serial paste bench uses sticky capture and neutral USB reports,
+so no Input Monitoring permission is required. It has found two deterministic
+protocol races: stale pre-lock timestamps falsely expired fresh heartbeats,
+and completion overwrote partly transmitted heartbeats. Both now have fixes
+and old/fixed regression witnesses. Bulk data also has 250 us minimum spacing
+to limit sustained receiver load. v0.126 passed six maximum-length transfers
+and eight no-op cases with both recoveries after each; v0.127 passed six long transfers and two absent-helper no-ops, including all
+sixteen automatic recoveries. Capture and timers are off. The permanent helper
+is running again with expected build `0.128`, existing UID/port/resume settings
+and login registration preserved; its new handshake was verified.
+See [paste evidence](docs/testing/paste-bench-v123.md). The original total input
+freeze remains unreproduced on this two-USB bench.
+v0.128 adds `crash brief`, a two-line retained report suitable for transcription
+from `screen` on Mac B. Both boards passed image verification and a paired
+watchdog recovery; the short output matched the sealed records exactly.
+See [v0.128 evidence](docs/testing/crash-brief-v128.md), including the updater's
+transient startup-response failure and successful separate read-only check.
+The [guarded original-host check](docs/testing/original-host-check.md) has now
+run once after B moved back to Mac B. The user reports five successful pastes
+and responsive ordinary input. Both boards rebooted; A's retained deadline
+record is verified and the helper is connected. B's transcribed short report
+also says deadline. The user confirmed extra/rapid presses, consistent with
+the physical-input cancellations. A trial with B's serial console closed
+remains; the original total freeze remains unproven fixed. Read retained evidence
+before power removal.
+
+## v0.118 deployment and one confirmed A-to-B paste
+
+At that stage both boards ran image-verified v0.118 (slot CRC `cbe34825`) after all 74
 deep checks and the ARM build passed. Deployment completed in 24.718675 seconds;
 both cores progress on both boards, and A's saved settings are unchanged. This
 adds `link` and a bounded `link watch` for independent USB observation; it does
@@ -63,6 +146,20 @@ stays stopped. `HELPER_INSTALL_DIR=/Applications` selects another writable
 location. Existing login registration is preserved; the target does not enable
 it for a new user or change firmware. Both commands have been exercised, and
 the installed helper reconnected with Launch at login still checked.
+
+On 2026-09-19, the helper gained a small typography translation map: smart
+quotes to ASCII quotes, Unicode hyphens/dashes/minus to `-`, nonbreaking spaces
+to spaces, ellipses to `...`, and CR/CRLF to LF. It changes only the transmitted
+text; the source clipboard is untouched. The 1024-byte limit applies after
+conversion. Other unsupported characters still reject the entire value; there
+is no general transliteration. See the exact
+[translation table](scripts/clipboard/README.md#data-and-timing-contract).
+All 33 helper tests (including compiled native-reader fixtures) passed, followed
+by the Swift app tests, universal bundle checks and `make install-helper-app`.
+The installed app showed Connected to A on v0.128 with Launch at login enabled.
+Logs: `build/tests/clipboard-translation.log` and
+`build/tests/helper-translation-install.log`. DeskHop and QMK firmware did not
+change for this helper update.
 
 ## Historical v0.117 incident: input restored after B power cycle
 
@@ -1405,8 +1502,8 @@ Hold both tri-layer thumb keys (`TL_UPPR` + `TL_LOWR`), then tap the physical ke
 
 | Layer 3 key | DeskHop action | HID report emitted by QMK |
 | --- | --- | --- |
-| `A` | Boot DeskHop board A | Left Shift + Right Shift + F12 + A |
-| `B` | Boot DeskHop board B | Left Shift + Right Shift + F12 + B |
+| `Shift+A` | Boot DeskHop board A | Left Shift + Right Shift + F12 + A |
+| `Shift+B` | Boot DeskHop board B | Left Shift + Right Shift + F12 + B |
 | `C` | Enter/exit config mode | Left Control + Right Shift + C + O |
 | `D`, `D`, `D` | Erase DeskHop config | Right Shift + F12 + D, emitted only after QMK accepts the third tap |
 | `G` | Toggle gaming mode | Left Control + Right Shift + G |
@@ -1419,7 +1516,13 @@ Hold both tri-layer thumb keys (`TL_UPPR` + `TL_LOWR`), then tap the physical ke
 
 Important distinctions:
 
-- A/B boot the DeskHop Picos, not the two Sofle halves.
+- The Shift guard was built on 2026-09-19 and the first Sofle half received
+  the UF2 successfully. The user explicitly skipped the other half and device
+  readback/startup validation. Use the flashed half as the USB-connected master;
+  the other half retains its previous keymap. Hold either Shift before tapping
+  A/B. Plain Layer 3 A/B are consumed without emitting the boot chord;
+  one-shot/weak Shift alone does not arm it.
+- Shift+A/B boot the DeskHop Picos, not the two Sofle halves.
 - QMK includes F12 in the A/B report even though the current DeskHop
   implementation only requires both Shifts plus A/B. The extra key is harmless
   because the ordinary matcher permits extras.
@@ -1841,7 +1944,8 @@ than invoking it directly on macOS.
 
 1. Build and test a firmware with a higher version number.
 2. Keep both DeskHop Picos powered and UART-connected.
-3. Use Layer 3 A/B for the selected Pico's PICOBOOT-only ROM bootloader. Once
+3. Use Layer 3 Shift+A/B for the selected Pico's PICOBOOT-only ROM bootloader
+   after installing the guarded QMK build (older keymaps use unshifted A/B). Once
    v0.104 has been deployed, `bootloader A` or `bootloader B` on its serial console
    is the keyboard-free alternative; keep the terminal open and reading the reply.
    A remote target must also support the new command. No `RPI-RP2` volume should
@@ -1868,7 +1972,7 @@ Physical BOOTSEL, automatic invalid-image recovery, and the Layer 3 C
 configuration drive still expose mass storage. They remain recovery/configuration
 facilities, not the routine flashing path on this Mac after the storage panic.
 
-Layer 3 A/B uses the canonical keyboard-on-A topology: A enters the local Pico's
+Layer 3 Shift+A/B uses the canonical keyboard-on-A topology: A enters the local Pico's
 bootloader, while B asks the peer over UART. If the topology or UART is broken,
 use the Pico BOOTSEL button while reconnecting that board.
 
@@ -1936,7 +2040,8 @@ env PATH=/opt/homebrew/opt/arm-none-eabi-gcc/bin:/opt/homebrew/opt/arm-none-eabi
 
 Flash both Sofle halves separately with the same UF2. The RP2040 CE conversion
 uses a 500 ms double-tap-reset window; enter each half's `RPI-RP2` volume and copy
-the file. Do not use Layer 3 A/B for this—those commands boot the DeskHop Picos.
+the file. Layer 3 Shift+A/B boots the DeskHop Picos; use the Sofle's physical
+reset button for the keyboard update.
 
 For a coupled change, deploy DeskHop first, allow/verify peer propagation, then
 flash both Sofle halves. This prevents the keyboard from emitting a chord or

@@ -7,6 +7,8 @@
 #include "diagnostic_peer_history.h"
 #include "diagnostic_runtime.h"
 #include "diagnostic_transport.h"
+#include "diagnostic_crash.h"
+#include "test_rig.h"
 #include "diagnostic_verify.h"
 #include "maintenance.h"
 #include "config_confirm.h"
@@ -32,12 +34,30 @@ static size_t host_count;
 static char cdc_bytes[32768];
 static size_t cdc_count;
 static uint64_t cdc_submitted_bytes, console_now_us;
+static unsigned test_core;
+unsigned get_core_num(void) { return test_core; }
+uint32_t time_us_32(void) { return (uint32_t)console_now_us; }
 /* Clipboard runtime boundary: the real CDC byte parser and TinyUSB FIFOs run
  * here; production paired transport/injection is tested separately. */
 static bool clip_active, clip_pending;
 static uint64_t clip_session;
 static unsigned clip_begins, clip_chunks, clip_commits, clip_pings;
 static clipboard_request_t clip_request = {1, 2, 3, 4, 5};
+/* Console grammar boundary only; real capture/tap behavior is exercised in
+ * paired production clipboard tests, including the no-USB-output invariant. */
+static test_clip_status_t clip_bench;
+bool test_clip_capture(uint32_t token, uint64_t now) {
+    const failsafe_state_t *f = failsafe_status(now);
+    if (!f->armed || f->expired || token != f->token || clip_bench.sink) return false;
+    clip_bench.sink = 1; clip_bench.hash = 2166136261u; return true;
+}
+bool test_clip_schedule(uint32_t target, uint32_t token, uint64_t now) {
+    const failsafe_state_t *f = failsafe_status(now);
+    if (target > 1 || !clip_bench.sink || !f->armed || token != f->token) return false;
+    clip_bench.pending = 1; clip_bench.output = target; return true;
+}
+test_clip_status_t test_clip_status(void) { return clip_bench; }
+void test_clip_stop(void) { clip_bench.pending = 0; }
 bool clipboard_helper_open(uint64_t session, uint64_t now) {
     (void)now;
     clip_active = !global_state.config_mode_active;
@@ -377,6 +397,12 @@ void process_packet(uart_packet_t *packet, device_t *state) { CHECK(false); }
 static bool firmware_locked;
 void firmware_update_lock(void) { CHECK(!firmware_locked); firmware_locked = true; }
 void firmware_update_unlock(void) { CHECK(firmware_locked); firmware_locked = false; }
+bool firmware_update_try_lock(void) {
+    if (firmware_locked) return false;
+    firmware_locked = true;
+    return true;
+}
+void failsafe_watchdog_debug_pause(bool pause) { (void)pause; }
 void tud_suspend_cb(bool remote_wakeup_en) { ++suspend_callbacks; }
 void tud_resume_cb(void) { ++resume_callbacks; }
 
@@ -789,7 +815,7 @@ static void cdc_command_stream(void) {
     CHECK(strstr(cdc_bytes, "Core counts are checkpoints; peer progress compares status queries") != NULL);
     CHECK(strstr(cdc_bytes, "progress compares status queries") != NULL);
     CHECK(strstr(cdc_bytes, "History is volatile") != NULL);
-    CHECK(strstr(cdc_bytes, "GAP means unavailable capture data or older peer support") != NULL);
+    CHECK(strstr(cdc_bytes, "GAP means unavailable data") != NULL);
     CHECK(strstr(cdc_bytes, "Verify CRC: full 256KiB firmware including metadata; configuration excluded") != NULL);
     CHECK(strstr(cdc_bytes, "PASS describes a fresh scan; rerun verify after changes") != NULL);
     CHECK(occurrences("END help") == 1); /* The complete help fits the fixed TX buffer. */
@@ -2096,6 +2122,117 @@ static void bootloader_console_reset(uint8_t role) {
     cdc_capture_clear();
 }
 
+static void cdc_bench_uart(void) {
+    global_state.failsafe = (failsafe_state_t){0};
+    bootloader_console_reset(OUTPUT_A);
+    cdc_send("bench uart 03e8 000003e8 1122334455667788:00000001\n");
+    CHECK(strstr(cdc_bytes, "result=rejected remaining=0"));
+    cdc_send("failsafe arm 5\n");
+    const char *bad[] = {
+        "bench uart 03e8 000003e8 1122334455667789:00000001",
+        "bench uart 03e8 000003e8 1122334455667788:00000002",
+        "bench uart 0000 000003e8 1122334455667788:00000001",
+        "bench uart 4e21 00000064 1122334455667788:00000001",
+        "bench uart 4e20 000186a0 1122334455667788:00000001",
+        "bench uart 03e8 000003e8 1122334455667788:00000001 x",
+        "bench status extra", "bench", "bench uart"};
+    for (unsigned i = 0; i < sizeof(bad)/sizeof(*bad); ++i) {
+        cdc_capture_clear(); cdc_send(bad[i]); cdc_send("\n");
+        CHECK(strstr(cdc_bytes, "result=rejected remaining=0"));
+    }
+    cdc_capture_clear();
+    cdc_send("bench uart 03e8 000003e8 1122334455667788:00000001\n");
+    CHECK(strstr(cdc_bytes, "result=ok remaining=1000"));
+    cdc_capture_clear(); cdc_send("bench status\n");
+    CHECK(strstr(cdc_bytes, "result=ok remaining=1000"));
+    CHECK(control(0x21, 0x22, 0, 2, 0, NULL));
+    console_drain();
+    CHECK(test_rig_status().remaining == 0 && global_state.failsafe.armed);
+    global_state.failsafe = (failsafe_state_t){0};
+    CHECK(control(0x21, 0x22, 1, 2, 0, NULL));
+    bootloader_console_reset(OUTPUT_A);
+}
+
+static void cdc_bench_paste(void) {
+    global_state.failsafe = (failsafe_state_t){0}; clip_bench = (test_clip_status_t){0};
+    bootloader_console_reset(OUTPUT_A);
+    cdc_send("bench paste capture 1122334455667788:00000001\n");
+    CHECK(strstr(cdc_bytes, "result=rejected sink=0"));
+    cdc_send("failsafe arm 10\n");
+    const char *bad[] = {"bench paste capture 1122334455667789:00000001",
+        "bench paste capture 1122334455667788:00000002", "bench paste status extra",
+        "bench paste capture 1122334455667788:00000001 x", "bench paste tap C 1122334455667788:00000001"};
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); ++i) {
+        cdc_capture_clear(); cdc_send(bad[i]); cdc_send("\n");
+        CHECK(strstr(cdc_bytes, "result=rejected sink=0"));
+    }
+    cdc_capture_clear(); cdc_send("bench paste capture 1122334455667788:00000001\n");
+    CHECK(strstr(cdc_bytes, "result=ok sink=1 pending=0"));
+    cdc_capture_clear(); cdc_send("bench paste tap B 1122334455667788:00000001\n");
+    CHECK(strstr(cdc_bytes, "result=ok sink=1 pending=1") && strstr(cdc_bytes, "output=B"));
+    CHECK(control(0x21, 0x22, 0, 2, 0, NULL)); console_drain();
+    CHECK(clip_bench.sink && !clip_bench.pending && global_state.failsafe.armed);
+    global_state.failsafe = (failsafe_state_t){0}; clip_bench = (test_clip_status_t){0};
+    CHECK(control(0x21, 0x22, 1, 2, 0, NULL)); bootloader_console_reset(OUTPUT_A);
+}
+
+static void cdc_failsafe(void) {
+    for (unsigned role = 0; role < 2; ++role) {
+        global_state.failsafe = (failsafe_state_t){0}; /* A new firmware boot. */
+        bootloader_console_reset(role);
+        const char *invalid[] = {"failsafe", "failsafe arm", "failsafe arm 4",
+            "failsafe arm 301", "failsafe arm -1", "failsafe arm +5", "failsafe arm 5 extra",
+            "failsafe arm 4294967301", "failsafe cancel", "failsafe status extra"};
+        for (unsigned i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
+            cdc_capture_clear();
+            cdc_send(invalid[i]); cdc_send("\n");
+            CHECK(strstr(cdc_bytes, "result=invalid state=disarmed"));
+            CHECK(!global_state.failsafe.armed);
+        }
+        cdc_capture_clear();
+        cdc_send("failsafe arm 30\n");
+        CHECK(strstr(cdc_bytes, "result=ok state=armed token=00000001 remaining_ms=30000"));
+        uint64_t deadline = global_state.failsafe.deadline_us;
+        cdc_send("failsafe arm 300\n");
+        CHECK(strstr(cdc_bytes, "result=busy state=armed"));
+        CHECK(global_state.failsafe.deadline_us == deadline);
+        /* Wrong boot, zero and stale tokens must not disarm this trial. */
+        cdc_send("failsafe cancel 0000000000000000:00000001\n");
+        char cancel[64];
+        snprintf(cancel, sizeof(cancel), "failsafe cancel 112233445566778%u:00000000\n", 8 + role);
+        cdc_send(cancel);
+        CHECK(global_state.failsafe.armed && strstr(cdc_bytes, "result=stale"));
+        CHECK(control(0x21, 0x22, 0, 2, 0, NULL));
+        console_now_us += 1000000;
+        console_drain();
+        CHECK(global_state.failsafe.armed && global_state.failsafe.deadline_us == deadline);
+        CHECK(control(0x21, 0x22, 1, 2, 0, NULL));
+        console_drain();
+        cdc_capture_clear();
+        cdc_send("failsafe status\n");
+        CHECK(strstr(cdc_bytes, "state=armed token=00000001 remaining_ms=29000"));
+        snprintf(cancel, sizeof(cancel), "failsafe cancel 112233445566778%u:00000001\n", 8 + role);
+        cdc_send(cancel);
+        CHECK(strstr(cdc_bytes, "result=ok state=disarmed") && !global_state.failsafe.armed);
+        cdc_send("failsafe arm 5\n");
+        CHECK(global_state.failsafe.token == 2);
+        /* A USB bus reset (not a chip reset) must also retain the deadline. */
+        enumerate(false);
+        CHECK(global_state.failsafe.armed);
+        console_now_us = global_state.failsafe.deadline_us;
+        CHECK(failsafe_expired(console_now_us));
+        CHECK(control(0x21, 0x22, 1, 2, 0, NULL));
+        console_drain(); cdc_capture_clear();
+        snprintf(cancel, sizeof(cancel), "failsafe cancel 112233445566778%u:00000002\n", 8 + role);
+        cdc_send(cancel);
+        CHECK(strstr(cdc_bytes, "result=expired state=expired"));
+        cdc_send("failsafe arm 5\n");
+        CHECK(global_state.failsafe.expired && global_state.failsafe.armed);
+    }
+    global_state.failsafe = (failsafe_state_t){0};
+    bootloader_console_reset(OUTPUT_A);
+}
+
 static void cdc_bootloader_parser(void) {
     bootloader_console_reset(OUTPUT_A);
     unsigned before = maintenance_requests;
@@ -2592,6 +2729,56 @@ static void cdc_clipboard_binary(void) {
     console_drain(); cdc_capture_clear();
 }
 
+static void cdc_crash_record(void) {
+    const unsigned peers = peer_requests, histories = history_peer_requests;
+    diagnostic_crash_init(OUTPUT_A, 10, 0x1234, 220, 0);
+    cdc_capture_clear(); cdc_send("crash brief\n");
+    CHECK(strstr(cdc_bytes, "A 0.101 prev=none reset=0\r\n"));
+    CHECK(!strstr(cdc_bytes, "T=") && cdc_count < 200);
+    cdc_capture_clear(); cdc_send("crash\n");
+    CHECK(occurrences("BEGIN crash") == 1 && occurrences("END crash") == 1);
+    CHECK(strstr(cdc_bytes, "reset_reason=00000000 flags=00000001 words="));
+    CHECK(cdc_count < 1280);
+    diagnostic_crash_task(0x20001201, CRASH_TASK_ENTER);
+    diagnostic_crash_phase(CRASH_FW_LOCK_WAIT);
+    test_core = 1;
+    diagnostic_crash_task(0x20004501, CRASH_TASK_ENTER);
+    diagnostic_crash_phase(CRASH_RX_PHASE + DIAGNOSTIC_RX_STOP_DATA);
+    test_core = 0;
+    transport_fixture = (diagnostic_transport_snapshot_t){.flags = 0x197, .dma_enabled = 3,
+        .phase_before = DIAGNOSTIC_RX_STOP_DATA, .phase_after = DIAGNOSTIC_RX_STOP_DATA,
+        .dma = {{.control = 0x01000001, .remaining = 17, .dreq = 2, .reload = 1024, .abort_pending = 1},
+                {.control = 1, .reload = 1}, {.control = 1, .reload = 32}}};
+    unsigned before = transport_reads;
+    diagnostic_crash_latch(CRASH_DEADLINE);
+    diagnostic_crash_init(OUTPUT_A, 20, 0x1234, 220, 1);
+    CHECK(transport_reads == before + 1);
+    cdc_capture_clear(); cdc_send("crash\n");
+    CHECK(occurrences("BEGIN crash") == 1 && occurrences("END crash") == 1);
+    CHECK(strstr(cdc_bytes, "reset_reason=00000001 flags=00000007 words=44484301"));
+    CHECK(strstr(cdc_bytes, "2000120100000100"));
+    CHECK(cdc_count < 1280 && transport_reads == before + 1);
+    cdc_capture_clear(); cdc_send("crash brief\n");
+    CHECK(strstr(cdc_bytes, "A 0.101 prev=0.120 reset=1 why=deadline P=2/2 U=197/0/3\r\n"));
+    CHECK(strstr(cdc_bytes, "I=00001234 T=20001201/100,20004501/402 D=2b/11/11 R=17/2\r\n"));
+    CHECK(cdc_count < 200 && transport_reads == before + 1);
+    /* A valid previous boot with no sealed terminal is unknown, never zero. */
+    diagnostic_crash_init(OUTPUT_A, 30, 0x1234, 220, 1);
+    cdc_capture_clear(); cdc_send("crash brief\n");
+    CHECK(strstr(cdc_bytes, "why=unknown P=? U=?\r\nI=00001234 T=-,- D=? R=?\r\n"));
+    diagnostic_crash_latch(CRASH_CORE1_STALE);
+    diagnostic_crash_init(OUTPUT_A, 40, 0x1234, 220, 1);
+    cdc_capture_clear(); cdc_send("crash brief\n");
+    CHECK(strstr(cdc_bytes, "why=core1_stale P=2/2 U=197/0/3\r\n"));
+    CHECK(peer_requests == peers && history_peer_requests == histories);
+    cdc_capture_clear(); cdc_send("crash extra\n");
+    CHECK(!occurrences("BEGIN crash") && occurrences("ERROR"));
+    cdc_capture_clear(); cdc_send("help\n");
+    CHECK(strstr(cdc_bytes, "crash [brief]  Previous watchdog record; local, read-only."));
+    CHECK(occurrences("END help") == 1);
+    cdc_capture_clear();
+}
+
 int main(void) {
     local_runtime = default_runtime;
     diagnostic_history_init();
@@ -2606,6 +2793,8 @@ int main(void) {
     cdc_controls(false);
     scenario = "CDC command streams";
     cdc_command_stream();
+    scenario = "CDC retained crash cold/warm local readout";
+    cdc_crash_record();
     scenario = "CDC runtime rows, legacy peer and bounded response chunks";
     cdc_runtime_rows_and_legacy();
     scenario = "CDC verification grammar and policy results";
@@ -2657,6 +2846,9 @@ int main(void) {
     scenario = "CDC bootloader timeout, DTR drop and reset cancellation";
     cdc_bootloader_cancel();
     scenario = "CDC config local-only strict grammar and complete help";
+    cdc_failsafe();
+    cdc_bench_uart();
+    cdc_bench_paste();
     cdc_config_parser();
     scenario = "CDC config both local roles, final IN completion and pipeline fence";
     cdc_config_completion();

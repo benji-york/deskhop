@@ -204,12 +204,20 @@ class CliTests(unittest.TestCase):
             cli.prepare(args)
         self.assertEqual([name for name, _ in commands], ['Tests', 'ARM configure', 'ARM build'])
         self.assertIn('-DDH_CONSOLE=ON', commands[1][1])
+        self.assertIn('-DDH_TEST_RIG=OFF', commands[1][1])
         proof = freeze.call_args.kwargs['validation']
         self.assertEqual(proof['source_before'], {'src/x.c': 'hash'})
         self.assertEqual(proof['recipe']['tier'], 'fast')
         self.assertEqual(len(proof['commands']), 3)
         self.assertEqual(proof['configured_build'], {'cmake_cache': 'actual'})
         self.assertEqual(cli.manifest_path(args.latest), self.manifest)
+
+    def test_bench_firmware_requires_explicit_recipe_flag(self):
+        normal = cli.recipe(self.prepare_args())
+        bench = cli.recipe(self.prepare_args('--test-rig'))
+        self.assertIn('-DDH_TEST_RIG=OFF', normal['cmake_options'])
+        self.assertIn('-DDH_TEST_RIG=ON', bench['cmake_options'])
+        self.assertNotEqual(normal, bench)
 
     def test_prepare_stops_before_freezing_if_sources_change(self):
         args = self.prepare_args()

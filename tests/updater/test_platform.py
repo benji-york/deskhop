@@ -136,11 +136,20 @@ class PlatformParserTests(unittest.TestCase):
         for output in ("", IDENTITY.replace("open 2.5", "open 2.6"),
                        IDENTITY + "[libusb_open] open 3.5\n",
                        IDENTITY.replace("open 2.5", "open 0.5"),
+                       IDENTITY.replace("open 2.5", "open 3.5"),
                        IDENTITY.replace("open 2.5", "open 256.5"),
                        IDENTITY.replace("open 2.5", "open 2.5oops"),
                        IDENTITY.replace("open 2.5", "open 2.5.6")):
             with self.subTest(output=output[:70]), self.assertRaises(platform.DeploymentError):
                 platform.usb_selector(output, PIN)
+
+    def test_usb_selector_accepts_direct_mac_bus_zero_when_location_matches(self):
+        # Retained B deployment: location 0x00100000, USB address 2, libusb 0.2.
+        pin = dict(PIN, locationID=0x00100000, **{'USB Address': 2})
+        identity = IDENTITY.replace('open 2.5', 'open 0.2')
+        self.assertEqual(platform.usb_selector(identity, pin), ['--bus', '0', '--address', '2'])
+        with self.assertRaises(platform.DeploymentError):
+            platform.usb_selector(identity.replace('open 0.2', 'open 1.2'), pin)
 
 
 class BackendTests(unittest.TestCase):

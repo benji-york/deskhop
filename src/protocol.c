@@ -11,7 +11,15 @@
 #include "main.h"
 #include "config_packet.h"
 
-const field_map_t api_field_map[] = {
+/* The RP2040's scratch Y has 2 KiB below the unchanged core-0 stack. Put
+ * this cold, immutable configuration table there in bench builds, leaving
+ * the UART DMA buffers and both stack sizes unchanged. SDK startup copies
+ * .scratch_y from flash before either core uses the table. */
+const field_map_t api_field_map[]
+#if defined(PICO_RP2040) && defined(DH_TEST_RIG) && DH_TEST_RIG
+    __attribute__((section(".scratch_y.api_field_map")))
+#endif
+    = {
 /* Index, Rdonly, Type, Len, Offset in struct */
     { 0,  true,  UINT8,  1, offsetof(device_t, active_output) },
     { 1,  true,  INT16,  2, offsetof(device_t, pointer_x) },
@@ -71,6 +79,10 @@ const field_map_t api_field_map[] = {
     { 81, true,  UINT8,  1, offsetof(device_t, switch_lock) },
     { 82, true,  UINT8,  1, offsetof(device_t, relative_mouse) },
 };
+
+#if defined(PICO_RP2040) && defined(DH_TEST_RIG) && DH_TEST_RIG
+_Static_assert(sizeof(api_field_map) <= 1024, "cold configuration table scratch budget");
+#endif
 
 const field_map_t* get_field_map_entry(uint32_t index) {
     for (unsigned int i = 0; i < ARRAY_SIZE(api_field_map); i++) {

@@ -97,7 +97,11 @@ def usb_selector(identity_output, pin):
     opened = set(re.findall(r'\[libusb_open\]\s+open (\d+)\.(\d+)\s*$', identity_output, re.M))
     require(len(opened) == 1, 'UID check did not open exactly one USB address.')
     bus, address = map(int, next(iter(opened)))
-    require(1 <= bus <= 255 and address == pin['USB Address'],
+    # Darwin libusb derives a zero-based bus number from locationID's top byte.
+    # A directly connected Pico can legitimately be on bus 0. Bind both bus
+    # and address, rather than treating zero as an invalid/missing selector.
+    require(0 <= bus <= 255 and bus == pin['locationID'] >> 24
+            and address == pin['USB Address'],
             'libusb selector does not match the pinned ROM device.')
     return ['--bus', str(bus), '--address', str(address)]
 

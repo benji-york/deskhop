@@ -167,7 +167,7 @@ bool firmware_batch_request_locked(device_t *state, uint32_t address) {
 }
 
 static bool can_serve(const device_t *state) {
-    return !state->reboot_requested && !state->maintenance_reserved
+    return !state->reboot_requested && !state->maintenance_reserved && !state->failsafe.armed
         && !state->fw.upgrade_in_progress && !state->fw.image_dirty;
 }
 
@@ -243,7 +243,7 @@ static void receive_page_request(const uint8_t payload[8], device_t *state) {
 }
 
 static void receive_page_data(uart_packet_t *packet, device_t *state) {
-    if (state->reboot_requested || state->maintenance_reserved
+    if (state->reboot_requested || state->maintenance_reserved || state->failsafe.armed
         || state->fw.source != FW_UPDATE_SOURCE_PULL || !state->fw.request_pending
         || state->batch.mode != FW_BATCH_PAGES || state->batch.rx.address != state->fw.address)
         return;
@@ -273,7 +273,7 @@ void firmware_batch_packet(uart_packet_t *packet, device_t *state) {
         receive_caps_request(packet->data, state);
         break;
     case FW_BATCH_CAPS_RESPONSE_MSG:
-        if (!state->reboot_requested && !state->maintenance_reserved
+        if (!state->reboot_requested && !state->maintenance_reserved && !state->failsafe.armed
             && state->fw.source == FW_UPDATE_SOURCE_PULL && state->fw.address == 0
             && state->batch.mode == FW_BATCH_WAIT_CAPS
             && fw_batch_caps_response_matches(packet->data, state->batch.caps_tag, state->fw.peer_checksum)) {

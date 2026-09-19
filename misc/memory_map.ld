@@ -313,6 +313,8 @@ SECTIONS
      * 12 KiB for queues/allocator and at least 4 KiB further heap headroom.
      * Stacks live in SCRATCH_X/Y. Recount on queue/schema changes. */
     ASSERT(__StackLimit - __end__ >= 16k, "insufficient queue/runtime heap reserve")
+    ASSERT(__scratch_x_end__ <= __StackOneBottom, "scratch X data overlaps core 1 stack")
+    ASSERT(__scratch_y_end__ <= __StackBottom, "scratch Y data overlaps core 0 stack")
 
     ASSERT( __binary_info_header_end - __logical_binary_start <= 256, "Binary info must be in first 256 bytes of the binary")
     /* todo assert on extra code */

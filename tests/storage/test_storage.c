@@ -220,6 +220,13 @@ void restore_interrupts(uint32_t previous) { interrupts[current_core] = previous
 uint32_t time_us_32(void) { return (uint32_t)now; }
 uint64_t time_us_64(void) { return now; }
 void watchdog_update(void) { ++watchdog_kicks; event("watchdog-kick", watchdog_kicks); }
+void failsafe_watchdog_debug_pause(bool pause) { (void)pause; }
+static struct storage_watchdog storage_wd;
+struct storage_watchdog *watchdog_hw = &storage_wd;
+void keyboard_focus_changed(device_t *state) { (void)state; CHECK(false); }
+void tud_msc_set_sense(uint8_t lun, uint8_t sense, uint8_t asc, uint8_t ascq) {
+    CHECK(lun == 0 && sense == SCSI_SENSE_ILLEGAL_REQUEST && asc == 0x20 && ascq == 0);
+}
 uint8_t toggle_led(void) { return 0; }
 void reset_usb_boot(uint32_t gpio, uint32_t disable) {
     /* ROM reset does not return on hardware. Failure must already be visible. */
@@ -1609,6 +1616,98 @@ static void watchdog_contract(void) {
     CHECK(watchdog_kicks == 1);
 }
 
+static void failsafe_contract(void) {
+    fresh("failsafe_expiry_with_live_cores_and_blocked_diagnostics");
+    now = UINT32_MAX - 2000u; /* Cross the 32-bit microsecond timer wrap. */
+    CHECK(failsafe_arm(4, now) == FAILSAFE_INVALID);
+    CHECK(failsafe_arm(301, now) == FAILSAFE_INVALID);
+    CHECK(failsafe_arm(30, UINT64_MAX - 1) == FAILSAFE_INVALID);
+    CHECK(!global_state.failsafe.armed);
+    CHECK(failsafe_arm(5, now) == FAILSAFE_OK);
+    CHECK(failsafe_remaining_ms(now) == 5000);
+    uint64_t deadline = global_state.failsafe.deadline_us;
+    uint32_t token = global_state.failsafe.token;
+    CHECK(failsafe_arm(300, now) == FAILSAFE_BUSY);
+    CHECK(failsafe_cancel(token + 1, now) == FAILSAFE_STALE);
+    CHECK(global_state.failsafe.deadline_us == deadline);
+    now = deadline - 1;
+    global_state.core1_last_loop_pass = (uint32_t)now;
+    kick_watchdog_task(&global_state);
+    CHECK(watchdog_kicks == 1 && failsafe_remaining_ms(now) == 1);
+    /* Even a held updater/diagnostic dependency cannot delay the feed veto. */
+    firmware_update_lock();
+    now = deadline;
+    global_state.core1_last_loop_pass = (uint32_t)now;
+    kick_watchdog_task(&global_state);
+    CHECK(watchdog_kicks == 1 && global_state.failsafe.expired);
+    CHECK(failsafe_remaining_ms(now) == 0);
+    firmware_update_unlock();
+    CHECK(failsafe_cancel(token, now) == FAILSAFE_EXPIRED);
+    CHECK(failsafe_arm(5, now) == FAILSAFE_EXPIRED);
+    CHECK(failsafe_expired(0)); /* Expiry cannot be undone by time regression. */
+
+    fresh("failsafe_cancellation_preserves_ordinary_watchdog");
+    CHECK(failsafe_arm(5, now) == FAILSAFE_OK);
+    token = global_state.failsafe.token;
+    now = global_state.failsafe.deadline_us - 1;
+    CHECK(failsafe_cancel(token, now) == FAILSAFE_OK);
+    now += 2;
+    global_state.core1_last_loop_pass = (uint32_t)now;
+    kick_watchdog_task(&global_state);
+    CHECK(watchdog_kicks == 1 && !failsafe_expired(now));
+    now += CORE1_HANG_TIMEOUT_US;
+    kick_watchdog_task(&global_state);
+    CHECK(watchdog_kicks == 1);
+    CHECK(failsafe_arm(5, now) == FAILSAFE_OK);
+    CHECK(global_state.failsafe.token == token + 1);
+    CHECK(failsafe_cancel(token, now) == FAILSAFE_STALE);
+    CHECK(failsafe_cancel(token + 1, now) == FAILSAFE_OK);
+    global_state.failsafe.token = UINT32_MAX;
+    CHECK(failsafe_arm(5, now) == FAILSAFE_BUSY); /* Never reuse an arm token. */
+}
+
+static void failsafe_flash_interlocks(void) {
+    fresh("failsafe_excludes_updates_settings_and_bootloader");
+    firmware_update_lock();
+    CHECK(failsafe_arm(5, now) == FAILSAFE_BUSY);
+    firmware_update_unlock();
+    bool *blockers[] = {&global_state.fw.upgrade_in_progress,
+        &global_state.fw.image_dirty, &global_state.reboot_requested,
+        &global_state.maintenance_reserved, &global_state.config_mode_active,
+        &global_state.config_bootloader_local_pending, &global_state.config_bootloader_peer_pending,
+        &global_state.batch.tx.active};
+    for (unsigned i = 0; i < sizeof(blockers) / sizeof(*blockers); ++i) {
+        *blockers[i] = true;
+        CHECK(failsafe_arm(5, now) == FAILSAFE_BUSY);
+        CHECK(!global_state.failsafe.armed && global_state.failsafe.token == 0);
+        *blockers[i] = false;
+    }
+    global_state.maintenance_source_seen = true;
+    global_state.maintenance_source_last_us = now;
+    CHECK(failsafe_arm(5, now) == FAILSAFE_BUSY);
+    global_state.maintenance_source_seen = false;
+    CHECK(failsafe_arm(30, now) == FAILSAFE_OK);
+    save_config(&global_state);
+    wipe_config();
+    uint32_t digest;
+    CHECK(config_save_confirmed(&global_state, config_digest(&global_state), &digest) == CONFIG_CONFIRM_BUSY);
+    uf2_t uf2 = block_for(0, image);
+    CHECK(tud_msc_write10_cb(0, 0, 0, (uint8_t *)&uf2, sizeof(uf2)) == -1);
+    CHECK(!erases && !programs && !watchdog_kicks);
+    heartbeat(193, 123, true);
+    CHECK(!global_state.fw.upgrade_in_progress);
+    uart_packet_t packet = {0};
+    handle_request_byte_msg(&packet, &global_state);
+    CHECK(global_state.uart_tx_queue.used == 0);
+    handle_fw_upgrade_msg(&packet, &global_state);
+    config_enable_hotkey_handler(&global_state, NULL);
+    CHECK(!resets && !global_state.reboot_requested);
+    owner(0);
+    CHECK(failsafe_cancel(global_state.failsafe.token, now) == FAILSAFE_OK);
+    save_config(&global_state);
+    CHECK(erases == 1 && programs == 1);
+}
+
 /* The peer transport is an explicit boundary here; its separate suites exercise
  * UART behavior. This assertion checks the task publishes before entering it. */
 void diagnostic_peer_task(uint64_t now_us) {
@@ -1897,6 +1996,8 @@ int main(int argc, char **argv) {
     confirmed_config_persistence();
     power_cut_observation();
     watchdog_contract();
+    failsafe_contract();
+    failsafe_flash_interlocks();
     diagnostic_task_checkpoints();
     verify_full_slot_reads();
     verify_nonblocking_and_bounds();

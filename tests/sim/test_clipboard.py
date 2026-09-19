@@ -664,6 +664,30 @@ def wire_reordered(s):
     inject_frames(s, 1, rest)
     advance(s, 200000)
     assert_no_text(s)
+    assert ('cancelled', 'control_order') in diagnostics(s, 1)
+
+
+def diagnostic_wire_data(s, reason):
+    from test_transport import frame
+    source = prepare(s)
+    req = request(s, source, release=True)
+    s.do(0, 'fault', {'drop_types': [CLIPBOARD_MSG], 'drop_type_count': 1000})
+    before = s.now
+    assert reply(s, source, req)
+    advance(s, 100000)
+    stream = clipboard_frames(s, since=before)
+    begin = [wire for wire, payload in stream if payload[0] == 3]
+    data = [(wire, payload) for wire, payload in stream if payload[0] == 9]
+    assert len(begin) == 9 and len(data) == 4
+    if reason != 'data_state': inject_frames(s, 1, begin)
+    wire, payload = data[1 if reason == 'data_order' else 0]
+    if reason == 'data_crc':
+        payload = bytearray(payload); payload[4] ^= 1
+        wire = frame(CLIPBOARD_MSG, bytes(payload))
+    inject_frames(s, 1, [wire])
+    advance(s, 10000)
+    assert ('cancelled', reason) in diagnostics(s, 1)
+    assert_no_text(s)
 
 
 def symmetric(s, target, trigger, mode):
@@ -775,6 +799,8 @@ def main():
         cases.append((f'cancelled_local_release_{target}', lambda s, target=target: cancelled_local_release(s, target)))
     for reason in ('caps_on', 'helper_missing', 'non_bare'):
         cases.append((f'diagnostic_{reason}', lambda s, reason=reason: diagnostic_rejection(s, reason)))
+    for reason in ('data_state', 'data_order', 'data_crc'):
+        cases.append((f'diagnostic_{reason}', lambda s, reason=reason: diagnostic_wire_data(s, reason)))
     for size in (4, 1024):
         cases.append((f'diagnostic_completion_{size}', lambda s, size=size: diagnostic_completion(s, size)))
     for status in range(1, 6):

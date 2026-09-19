@@ -408,12 +408,52 @@ class NativeBoundaryTests(unittest.TestCase):
     def test_swift_fixture_only(self):
         reader = os.environ['DESKHOP_TEST_NATIVE_READER']
         for value in (b'', b'Hello\n\tWorld!', bytes(range(32,127)), b'a'*1024,
-                      b'a'*1025, b'\r', b'\0', 'é'.encode()):
+                      b'a'*1025, b'\0', 'é'.encode()):
             result = subprocess.run([reader, '--fixture'], input=value, capture_output=True, check=True)
             self.assertEqual(result.stderr, b'')
             expected = p.classify(value)
             length = len(value) if expected == p.Status.OK else 0
             self.assertEqual(result.stdout, struct.pack('<BH', expected, length)+(value if length else b''))
+
+    @unittest.skipUnless(sys.platform == 'darwin' and os.environ.get('DESKHOP_TEST_NATIVE_READER'),
+                         'native fixture binary not requested')
+    def test_swift_typography_translation(self):
+        reader = os.environ['DESKHOP_TEST_NATIVE_READER']
+        fixtures = [
+            ('‘’‚‛', b"''''"), ('“”„‟', b'""""'),
+            ('‐‑‒–—―−', b'-------'), ('\u00a0\u2007\u202f', b'   '),
+            ('“It’s 1–2…”, she said—twice.', b'"It\'s 1-2...", she said-twice.'),
+            ('a\r\nb\rc\n\t\r\r\n', b'a\nb\nc\n\t\n\n'),
+            ('x' * 1023 + '\r\n', b'x' * 1023 + b'\n'),
+            ('\r\n' * 1024, b'\n' * 1024),
+            ('”' * 1024, b'"' * 1024), # Source UTF-8 exceeds 1 KiB; output fits.
+            ('…' * 341 + 'x', b'.' * 1023 + b'x'),
+        ]
+        for source, expected in fixtures:
+            with self.subTest(source=source[:30]):
+                result = subprocess.run([reader, '--fixture'], input=source.encode(),
+                                        capture_output=True, check=True)
+                self.assertEqual(result.stderr, b'')
+                self.assertEqual(result.stdout, struct.pack('<BH', p.Status.OK, len(expected)) + expected)
+                self.assertEqual(p.classify(expected), p.Status.OK)
+
+        for source, expected in [
+            ('…' * 342, p.Status.OVERSIZE),
+            ('”' * 1025, p.Status.OVERSIZE),
+            ('\r\n' * 1025, p.Status.OVERSIZE),
+            ('”' * 1024 + 'x', p.Status.OVERSIZE),
+            *[(value, p.Status.UNSUPPORTED) for value in
+              ['“ok” é', 'e\u0301', '🙂', '中文', 'ﬁ', '\u00ad', '\u200b',
+               '\u202e', '\u2028', '\0', '\x1b', '\x7f', '…' * 341 + '🙂']],
+        ]:
+            with self.subTest(source=source[:30]):
+                result = subprocess.run([reader, '--fixture'], input=source.encode(),
+                                        capture_output=True, check=True)
+                self.assertEqual(result.stdout, struct.pack('<BH', expected, 0))
+                self.assertEqual(result.stderr, b'')
+        for malformed in (b'\xff', b'\xe2\x80', b'abc\xc0\xaf'):
+            result = subprocess.run([reader, '--fixture'], input=malformed, capture_output=True, check=True)
+            self.assertEqual(result.stdout, struct.pack('<BH', p.Status.UNSUPPORTED, 0))
 
 
 if __name__ == '__main__':

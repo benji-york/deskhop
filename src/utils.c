@@ -10,6 +10,7 @@
  */
 
 #include "main.h"
+#include "diagnostic_crash.h"
 #include "diagnostic_transport.h"
 #include "critical_try.h"
 #include "diagnostic_history.h"
@@ -40,15 +41,21 @@ void firmware_sync_init(void) {
 }
 
 void firmware_update_lock(void) {
+    diagnostic_crash_phase(CRASH_FW_LOCK_WAIT);
     critical_section_enter_blocking(&firmware_update_critical_section);
+    diagnostic_crash_phase(CRASH_FW_LOCK_HELD);
 }
 
 bool firmware_update_try_lock(void) {
-    return dh_critical_section_try_enter(&firmware_update_critical_section);
+    diagnostic_crash_phase(CRASH_FW_LOCK_WAIT);
+    bool acquired = dh_critical_section_try_enter(&firmware_update_critical_section);
+    diagnostic_crash_phase(acquired ? CRASH_FW_LOCK_HELD : CRASH_FW_LOCK_BUSY);
+    return acquired;
 }
 
 void firmware_update_unlock(void) {
     critical_section_exit(&firmware_update_critical_section);
+    diagnostic_crash_phase(CRASH_FW_LOCK_RELEASED);
 }
 
 /* This lock only covers the small RAM snapshot/mutations. Keep it separate
@@ -69,6 +76,13 @@ void config_snapshot(const device_t *state, config_t *snapshot) {
     memcpy(snapshot, &state->config, sizeof(*snapshot));
     config_unlock();
 }
+
+/* Configuration validation runs at human/maintenance rates. Keep it compact
+ * in the copy-to-RAM image without changing UART/DMA or HID compilation. */
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize ("Os")
+#endif
 
 static size_t config_field_size(const field_map_t *map) {
     return map->type == UINT64 ? sizeof(uint64_t) : map->len;
@@ -226,6 +240,10 @@ bool config_set_screensaver_mode(device_t *state, uint8_t output, uint8_t mode) 
     return config_set_value(state, output == OUTPUT_A ? 19 : 49, value);
 }
 
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options
+#endif
+
 void config_set_screen_index(device_t *state, uint8_t output, uint32_t index) {
     if (output >= NUM_SCREENS) return;
     config_lock();
@@ -298,6 +316,13 @@ uint32_t calc_crc32(const uint8_t *s, size_t n) {
 
     return ~crc;
 }
+
+/* Configuration validation runs at human/maintenance rates. Keep it compact
+ * in the copy-to-RAM image without changing UART/DMA or HID compilation. */
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC push_options
+#pragma GCC optimize ("Os")
+#endif
 
 /* Layout-independent checksum of user settings, not of C padding or the
  * currently selected monitor. Version, then writable API fields in API order:
@@ -503,7 +528,7 @@ void enter_firmware_recovery(void) {
 
 void wipe_config(void) {
     firmware_update_lock();
-    if (global_state.fw.upgrade_in_progress) {
+    if (global_state.fw.upgrade_in_progress || global_state.failsafe.armed) {
         firmware_update_unlock();
         return;
     }
@@ -599,7 +624,7 @@ config_confirm_status_t config_save_confirmed(device_t *state, uint32_t expected
     *actual = 0;
     if (!firmware_update_try_lock()) return CONFIG_CONFIRM_BUSY;
     if (state->fw.upgrade_in_progress || state->fw.image_dirty || state->reboot_requested
-        || state->maintenance_reserved || state->config_bootloader_local_pending
+        || state->maintenance_reserved || state->failsafe.armed || state->config_bootloader_local_pending
         || state->config_bootloader_peer_pending) {
         firmware_update_unlock();
         return CONFIG_CONFIRM_BUSY;
@@ -636,7 +661,7 @@ config_confirm_status_t config_save_confirmed(device_t *state, uint32_t expected
 
 void save_config(device_t *state) {
     firmware_update_lock();
-    if (state->fw.upgrade_in_progress) {
+    if (state->fw.upgrade_in_progress || state->failsafe.armed) {
         firmware_update_unlock();
         return;
     }
@@ -661,6 +686,10 @@ void save_config(device_t *state) {
     write_flash_page((uint32_t)ADDR_CONFIG - XIP_BASE, state->page_buffer);
     firmware_update_unlock();
 }
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC pop_options
+#endif
 
 void reset_config_timer(device_t *state) {
     /* Once this is reached, we leave the config mode */
@@ -770,10 +799,13 @@ void uart_rx_erase_consumed(device_t *state, uint32_t start, uint32_t length) {
     channel_config_set_enable(&paused, false);
     dma_channel_set_config(state->dma_control_channel, &paused, false);
     diagnostic_rx_cleanup_phase = DIAGNOSTIC_RX_STOP_CONTROL;
+    diagnostic_crash_phase(CRASH_RX_PHASE + DIAGNOSTIC_RX_STOP_CONTROL);
     dma_channel_abort(state->dma_control_channel);
     diagnostic_rx_cleanup_phase = DIAGNOSTIC_RX_STOP_DATA;
+    diagnostic_crash_phase(CRASH_RX_PHASE + DIAGNOSTIC_RX_STOP_DATA);
     dma_channel_abort(state->dma_rx_channel);
     diagnostic_rx_cleanup_phase = DIAGNOSTIC_RX_CLEAR;
+    diagnostic_crash_phase(CRASH_RX_PHASE + DIAGNOSTIC_RX_CLEAR);
 
     /* CHAN_ABORT clears TRANS_COUNT (RP2040 datasheet 2.5.5.3). After the
      * SDK's BUSY-drain barrier, WRITE_ADDR is stable with no in-flight address
@@ -791,11 +823,13 @@ void uart_rx_erase_consumed(device_t *state, uint32_t start, uint32_t length) {
         if (distance >= unread) *(volatile uint8_t *)&uart_rxbuf[index] = 0;
     }
     diagnostic_rx_cleanup_phase = DIAGNOSTIC_RX_RESTART;
+    diagnostic_crash_phase(CRASH_RX_PHASE + DIAGNOSTIC_RX_RESTART);
     dma_channel_set_trans_count(state->dma_control_channel, 1, false);
     dma_channel_set_config(state->dma_control_channel, &control, false);
     dma_channel_set_trans_count(state->dma_rx_channel,
                                remaining, true);
     diagnostic_rx_cleanup_phase = DIAGNOSTIC_RX_IDLE;
+    diagnostic_crash_phase(CRASH_RX_PHASE + DIAGNOSTIC_RX_IDLE);
     restore_interrupts(interrupts);
 }
 

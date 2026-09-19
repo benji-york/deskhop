@@ -14,6 +14,7 @@
 #include "flash.h"
 #include "fw_update.h"
 #include "fw_batch_state.h"
+#include "failsafe.h"
 #include "packet.h"
 #include "reboot_hotkey.h"
 #include "screen.h"
@@ -180,6 +181,7 @@ typedef struct {
     /* Protected by firmware_update_lock; console maintenance reserves a clean
        image while it waits for USB/UART completion, without arming watchdog. */
     bool maintenance_reserved;
+    failsafe_state_t failsafe;
     bool maintenance_source_seen;
     uint64_t maintenance_source_last_us;
     uint64_t config_mode_timer;      // Counts how long are we to remain in config mode

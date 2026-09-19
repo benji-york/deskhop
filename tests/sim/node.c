@@ -3,6 +3,9 @@
 #include "main.h"
 #include <assert.h>
 #include <setjmp.h>
+#if DH_CRASH_RECORD
+#include "diagnostic_crash.h"
+#endif
 #if SIM_HAS_CLIPBOARD
 #include "clipboard.h"
 #endif
@@ -54,6 +57,8 @@ static int rx_abort_byte = -1;
 static unsigned dma_abort_count[3], dma_restart_count[3];
 static uint32_t rx_write;
 static unsigned critical_depth, interrupt_depth;
+static unsigned current_core;
+unsigned get_core_num(void) { return current_core; }
 /* kind: USB=1, UART=2, LED=3, watchdog=4, reset=5, yield=6,
  * flash erase=7, program=8, scheduling boundary=9, remote wake=10. */
 typedef void (*event_cb_t)(int, int, int, const void *, int);
@@ -128,6 +133,7 @@ void flash_range_program(uint32_t off,const uint8_t *data,size_t n) {
 }
 void hw_write_masked(uint32_t *p,uint32_t a,uint32_t mask) { *p=(*p&~mask)|(a&mask); }
 void watchdog_update(void) { last_kick=now_us; }
+void failsafe_watchdog_debug_pause(bool pause) { (void)pause; }
 /* Reset reason 1 means ROM USB boot; retain the interface-disable mask. */
 void reset_usb_boot(uint32_t a,uint32_t b) { stopped=true; emit(5,1,(int)b,NULL,0); }
 void gpio_put(uint32_t pin,bool value) { led=value; }
@@ -285,6 +291,10 @@ bool tuh_hid_set_report(uint8_t addr,uint8_t instance,uint8_t id,uint8_t type,vo
 
 void sim_init(uint8_t role, event_cb_t cb) {
     event_cb=cb;
+    current_core = 0;
+#if DH_CRASH_RECORD
+    diagnostic_crash_init(role, role + 1, UINT32_C(0x12345678) + role, 220, 0);
+#endif
     uart_busy_override = false;
     memset(&uart_hw, 0, sizeof(uart_hw));
     history_request_accepted = history_poll_ready = false;
@@ -593,16 +603,22 @@ const char *sim_task_name(int id) {
 void sim_task(int id) {
     assert(id>=0 && id<(int)ARRAY_SIZE(sim_tasks));
     if(stopped) return;
+    unsigned previous_core = current_core;
+    current_core = sim_task_core(id);
     if(sim_task_core(id)) global_state.core1_last_loop_pass=time_us_32();
     GUARDED(task_scheduler(&global_state,&sim_tasks[id]));
+    current_core = previous_core;
 }
 void sim_core_step(int core) {
     if (stopped) return;
     assert(core==0 || core==1);
+    unsigned previous_core = current_core;
+    current_core = (unsigned)core;
     int begin=core ? SIM_CORE0_TASK_COUNT : 0;
     int end=core ? (int)ARRAY_SIZE(sim_tasks) : SIM_CORE0_TASK_COUNT;
     if(core) global_state.core1_last_loop_pass=time_us_32();
     GUARDED(for(int id=begin;id<end;id++) task_scheduler(&global_state,&sim_tasks[id]));
+    current_core = previous_core;
 }
 uint64_t sim_frequency(int id) { assert(id>=0 && id<sim_task_count()); return sim_tasks[id].frequency; }
 void sim_watchdog(void) {

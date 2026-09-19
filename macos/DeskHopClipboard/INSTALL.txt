@@ -30,8 +30,11 @@ destination can be selected with HELPER_INSTALL_DIR=/Applications.
    updater. Wait until the status says the port is released. Quit also releases
    the port. Resume after maintenance with the exact new firmware version.
 
-Limits: entire supported text must be 1–1024 bytes. U.S. ANSI printable ASCII,
-LF and TAB only; unsupported/oversized values are rejected in full. No clipboard
+Common smart quotes, dashes/minus, nonbreaking spaces and ellipses convert to
+ASCII; CR/CRLF become LF. The original clipboard is unchanged.
+Limits: the entire converted text must be 1–1024 bytes of U.S. ANSI printable
+ASCII, LF and TAB. Other characters (including accented letters and emoji) and
+oversized values are rejected in full. No clipboard
 polling, cache, content display or content logs. Use Caps off and a compatible
 input source/remapper. Firmware v0.117 defaults to Caps off when no host LED report
 arrives; reported Caps on still blocks typing. An unreported Caps-on state may

@@ -103,10 +103,17 @@ def main():
         run(['lipo', executable, '-verify_arch', 'arm64', 'x86_64'])
         run(['lipo', reader, '-verify_arch', 'arm64', 'x86_64'])
         # This mode only consumes supplied stdin bytes; no AppKit pasteboard call.
-        for text in (b'', b'A\tB\n', b'x' * 1024, b'x' * 1025, b'CR\rLF\n', 'emoji \U0001f642'.encode()):
+        for text, expected, payload in (
+            (b'', 1, b''), (b'A\tB\n', 0, b'A\tB\n'),
+            (b'x' * 1024, 0, b'x' * 1024), (b'x' * 1025, 3, b''),
+            (b'CR\rLF\r\n', 0, b'CR\nLF\n'),
+            ('“It’s\u00a01–2…”—yes'.encode(), 0, b'"It\'s 1-2..."-yes'),
+            ('”' * 1024, 0, b'"' * 1024), ('…' * 342, 3, b''),
+            ('emoji \U0001f642'.encode(), 4, b'')):
+            if isinstance(text, str):
+                text = text.encode()
             result = run([reader, '--fixture'], input=text, capture_output=True)
-            expected = 3 if len(text) > 1024 else 1 if not text else 4 if any(c not in (9, 10) and not 32 <= c <= 126 for c in text) else 0
-            assert result.stdout == bytes([expected]) + (len(text) if expected == 0 else 0).to_bytes(2, 'little') + (text if expected == 0 else b'')
+            assert result.stdout == bytes([expected]) + len(payload).to_bytes(2, 'little') + payload
         destination = BUILD / app.name
         if destination.exists():
             shutil.rmtree(destination)

@@ -27,7 +27,8 @@
     X(NON_TEXT, "non_text") X(OVERSIZE, "oversize") \
     X(UNSUPPORTED, "unsupported") X(UNAVAILABLE, "unavailable") \
     X(PEER_CANCELLED, "peer_cancelled") X(PAYLOAD_INVALID, "payload_invalid") \
-    X(HOST_RESET, "host_reset")
+    X(HOST_RESET, "host_reset") X(DATA_STATE, "data_state") \
+    X(DATA_ORDER, "data_order") X(DATA_CRC, "data_crc") X(CONTROL_ORDER, "control_order")
 
 #define CLIP_DIAG_ENUM(name, text) CLIP_DIAG_##name,
 typedef enum { CLIPBOARD_DIAGNOSTIC_PHASES(CLIP_DIAG_ENUM) } clipboard_diagnostic_phase_t;

@@ -46,8 +46,17 @@ def main():
             '-module-cache-path',BUILD/'swift-module-cache','-O',
             'scripts/clipboard/native.swift','-o',native_reader])
         helper_env['DESKHOP_TEST_NATIVE_READER'] = str(native_reader)
+        hid_capture = BUILD/'hid-capture'
+        run('build clipboard rig HID probe', ['xcrun','swiftc',
+            '-module-cache-path',BUILD/'swift-module-cache','-O',
+            'scripts/clipboard_rig/hid_capture.swift','-o',hid_capture])
+        run('clipboard rig HID identity/decoder fixtures', [hid_capture, 'selftest'])
         run('Swift menu-bar app fixtures', [sys.executable, 'scripts/build_clipboard_app.py', '--test-only'], timeout=300)
     run('clipboard helper fixtures',[sys.executable,'-m','unittest','discover','-s','tests','-p','clipboard_helper_test.py','-v'],helper_env)
+    run('clipboard rig fixture sessions',[sys.executable,'-m','unittest','discover','-s','tests','-p','clipboard_rig_test.py','-v'])
+    compile_test('crash_record', ['tests/test_crash_record.c', 'src/crash_record.c'])
+    compile_test('crash_bridge', ['tests/crash/test_bridge.c', 'src/crash_record.c', 'src/diagnostic_crash.c'],
+                 ['-Itests/crash', '-DDH_CRASH_RECORD=1', '-DDH_CRASH_HOST_TEST=1'])
     for name,unit in [('zoom_tracker','zoom_tracker'),('fw_update','fw_update'),('fw_batch','fw_batch'),
                       ('screensaver_policy','screensaver_policy'),('reboot_hotkey','reboot_hotkey'),
                       ('config_migration','config_migration'),('selection','selection'),
@@ -81,12 +90,24 @@ def main():
     sys.path.insert(0,str(ROOT/'tests/sim'))
     from build import build
     build(BUILD/'sim/node.so')
+    run('clipboard clock ordering across the firmware lock',
+        [sys.executable,'tests/sim/test_clipboard_lock_clock.py','--library',BUILD/'sim/node.so'])
+    run('clipboard bulk pacing with a slower receiver',
+        [sys.executable,'tests/sim/test_clipboard_pacing.py','--library',BUILD/'sim/node.so'])
+    run('clipboard completion between heartbeat fragments',
+        [sys.executable,'tests/sim/test_clipboard_completion.py','--library',BUILD/'sim/node.so'])
     native=build(BUILD/'sim/native-boundaries',executable=ROOT/'tests/sim/test_native_boundaries.c',sanitize=True)
     run('production native boundary properties',[native])
     clipboard_dma=build(BUILD/'sim/clipboard-dma',executable=ROOT/'tests/sim/test_clipboard_dma.c',sanitize=True)
     run('clipboard DMA privacy boundaries',[clipboard_dma])
     transport=build(BUILD/'sim/transport-diagnostics',executable=ROOT/'tests/sim/test_transport_diagnostics.c',sanitize=True)
     run('local transport register diagnostics',[transport])
+    crash_capture=build(BUILD/'sim/crash-capture',executable=ROOT/'tests/sim/test_crash_capture.c',sanitize=True)
+    run('real scheduler watchdog crash capture',[crash_capture])
+    uart_rig=build(BUILD/'sim/uart-rig',executable=ROOT/'tests/sim/test_uart_rig.c',sanitize=True,bench=True)
+    run('bounded UART bench transport without HID',[uart_rig])
+    paste_rig=build(BUILD/'sim/paste-rig.so',bench=True)
+    run('captured production clipboard bench',[sys.executable,'tests/sim/test_paste_rig.py','--library',paste_rig])
     advertisement=build(BUILD/'sim/fw-advertisement',executable=ROOT/'tests/sim/test_fw_advertisement.c',sanitize=True)
     for role in ('0','1'):
         run('firmware advertisement boundary role '+role,[advertisement,role])
@@ -98,6 +119,7 @@ def main():
     run('paired production firmware',[sys.executable,'tests/sim/run.py','--known-gaps'],timeout=300)
     run('paired clipboard fixtures',[sys.executable,'tests/sim/test_clipboard.py',
         '--library',BUILD/'sim/node.so'],timeout=300)
+    run('independent failsafe recovery',[sys.executable,'tests/sim/test_failsafe.py'],timeout=120)
     run('simulator contract checks',[sys.executable,'tests/sim/test_harness.py'])
     run('confirmed configuration paired transport',
         [sys.executable,'tests/sim/test_config_confirm.py',

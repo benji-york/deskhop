@@ -7,7 +7,9 @@ typedef struct {
 } clipboard_request_t;
 
 /* Firmware integration includes main.h before this header. All functions own
- * the firmware RAM lock; callers must not already hold it. */
+ * the firmware RAM lock; callers must not already hold it. Integration calls
+ * resample time after acquiring the lock, since caller timestamps can precede
+ * another core's freshly committed lease/heartbeat. */
 void clipboard_init(uint64_t boot_session);
 void clipboard_task(device_t *);
 bool clipboard_next_tx(uart_packet_t *, uint64_t now);

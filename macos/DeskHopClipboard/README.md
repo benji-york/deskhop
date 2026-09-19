@@ -78,8 +78,14 @@ identity/build and a fresh binary session before listening for requests.
 Copy on either Mac with a connected helper, select the other Mac in DeskHop,
 and press/release the proposed Sofle
 **Layer 3 V / bare F23** shortcut. Nothing is read until a fresh request arrives.
-The entire supported value must be 1–1024 bytes; US ANSI printable ASCII, LF and
-TAB only. Unsupported/oversized values reject completely. Caps must be off for
+The helper converts common smart quotes to ASCII quotes, hyphens/dashes/minus
+to `-`, nonbreaking spaces to spaces, ellipses to `...`, and CR/CRLF to LF.
+The source clipboard stays unchanged. The entire converted value must be
+1–1024 bytes of US ANSI printable ASCII, LF and TAB. Other characters (including
+accented letters and emoji) and oversized values reject completely; nothing is
+truncated or silently dropped. See the exact
+[translation table](../../scripts/clipboard/README.md#data-and-timing-contract).
+Caps must be off for
 correct case. Firmware v0.117 uses Caps-off as the default when the host omits LED
 reports; a reported Caps-on state still blocks typing. Unreported Caps-on state
 cannot be corrected. Older v0.115–116 firmware requires a fresh local LED report
@@ -127,8 +133,8 @@ A destination-originated PULL also expires after three seconds if no grant arriv
 partial application “paste.” A response is typed only after the destination's full validation
 and actual shortcut release, at about 100 characters/sec.
 
-AppKit can materialize a larger immutable NSString before the size check; the
-accepted/transmitted limit is 1024 bytes, not a bound on OS-owned clipboard
+AppKit can materialize a larger immutable NSString before translation; the
+accepted/transmitted limit is 1024 bytes after conversion, not a bound on OS-owned clipboard
 storage. Native mutable buffers are cleared on normal exit. A killed child
 relies on OS reclamation. Both processes disable core dumps, and child stderr is
 discarded. OS/runtime copies, pipe/serial buffers, swap and OS diagnostics cannot

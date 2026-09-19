@@ -53,16 +53,21 @@ the UF2 was written to both user-selected keyboard halves. The second half's
 normal USB startup still needs checking after reconnect. It registers press/release
 rather than a timed tap so holding F23 cannot imply release.
 
-The whole supported plain-text value must be 1–1024 bytes. Empty, non-text,
+The whole supported plain-text value must be 1–1024 bytes after the helper's
+limited typography conversion. Empty, non-text,
 oversize, unsupported, unavailable, incomplete, malformed and expired results
 produce no typing. No truncation or fallback to a previous value occurs.
 There is one request at a time. Pressing the shortcut again cannot queue work.
 
 ## Character and application contract
 
-* The receiving Mac must use the ordinary **U.S. ANSI** input source. Printable ASCII
-  (`0x20..0x7e`), LF and TAB are supported; Unicode, CR (including CRLF), NUL,
-  DEL and other control characters reject the entire value.
+* The receiving Mac must use the ordinary **U.S. ANSI** input source. The helper
+  converts common smart quotes, Unicode hyphens/dashes/minus, nonbreaking spaces
+  and ellipses to ASCII, and CR/CRLF to LF. See the exact
+  [translation table](../scripts/clipboard/README.md#data-and-timing-contract).
+  The resulting bytes must be printable ASCII (`0x20..0x7e`), LF or TAB.
+  Other Unicode, NUL, DEL and other control characters reject the entire value.
+  The source clipboard is unchanged; no general transliteration occurs.
 * LF emits Return; TAB emits Tab. These are real keys and may submit a form,
   execute a command, move focus or trigger application behavior. Choose the
   destination accordingly. This is typing, not an application paste operation.

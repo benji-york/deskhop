@@ -14,6 +14,7 @@
  * ================================================== */
 
 #include "main.h"
+#include "diagnostic_crash.h"
 #include "console.h"
 #include "clipboard.h"
 #include "diagnostic_peer.h"
@@ -216,6 +217,15 @@ static void configure_rx_dma(device_t *state) {
  * ================================================== */
 int board;
 
+void failsafe_watchdog_debug_pause(bool pause) {
+    uint32_t bits = WATCHDOG_CTRL_PAUSE_DBG0_BITS | WATCHDOG_CTRL_PAUSE_DBG1_BITS
+        | WATCHDOG_CTRL_PAUSE_JTAG_BITS;
+    if (pause && WATCHDOG_PAUSE_ON_DEBUG)
+        hw_set_bits(&watchdog_hw->ctrl, bits);
+    else
+        hw_clear_bits(&watchdog_hw->ctrl, bits);
+}
+
 void initial_setup(device_t *state) {
     /* PIO USB requires a clock multiple of 12 MHz, setting to 120 MHz */
     set_sys_clock_khz(120000, true);
@@ -251,6 +261,8 @@ void initial_setup(device_t *state) {
     /* Capture identity before any peer update can replace flash metadata.
      * A random session distinguishes warm resets as well as power cycles. */
     uint64_t boot_session = get_rand_64();
+    diagnostic_crash_init(state->board_role, boot_session, _firmware_metadata.checksum,
+                          VERSION_MAJOR * 1000u + VERSION_MINOR + 100u, watchdog_hw->reason);
     firmware_batch_init(state, boot_session);
     maintenance_init(state->board_role, boot_session);
     keyboard_sync_init(boot_session);

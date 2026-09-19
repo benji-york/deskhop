@@ -54,11 +54,25 @@ two programs do not compete to reopen a returning serial port.
 
 ## Data and timing contract
 
-Only printable US ASCII bytes `0x20`–`0x7e`, LF (`0x0a`) and TAB (`0x09`) are
-supported, up to and including 1024 bytes of UTF-8. Empty, non-text, oversized,
-unsupported and unavailable clipboard results contain no text. CR/CRLF,
-Unicode, NUL, control sequences, rich text without a plain-text flavor and any
-other unsupported input are rejected rather than rewritten. LF and TAB become
+The helper converts a small set of common typography before applying the
+1–1024-byte limit. It leaves the source clipboard unchanged.
+
+| Input | Typed equivalent |
+| --- | --- |
+| Curly, low and reversed single quotes (`U+2018`–`U+201B`) | ASCII apostrophe `'` |
+| Curly, low and reversed double quotes (`U+201C`–`U+201F`) | ASCII quote `"` |
+| Unicode hyphens, figure/en/em dashes and horizontal bar (`U+2010`–`U+2015`), minus sign (`U+2212`) | ASCII hyphen `-` |
+| Nonbreaking, figure and narrow nonbreaking spaces (`U+00A0`, `U+2007`, `U+202F`) | Ordinary space |
+| Ellipsis (`U+2026`) | Three periods `...` |
+| CRLF or bare CR | LF newline |
+
+The resulting text must contain only printable US ASCII bytes `0x20`–`0x7e`,
+LF (`0x0a`) and TAB (`0x09`). The byte limit applies **after conversion**,
+including ellipsis expansion. There is no truncation, accent stripping, general
+Unicode normalization or silent character deletion. Other Unicode (including
+accented letters and emoji), NUL, DEL and other controls still reject the whole
+value. Empty, non-text, oversized, unsupported and unavailable results contain
+no text. LF and TAB become
 ordinary Enter and Tab keystrokes on the destination, so the target application may submit a
 form or move focus. Correct typing requires the firmware's documented US input
 source, Caps Lock, modifier, dead-key and remapper prerequisites on the destination. The destination requires
@@ -116,8 +130,9 @@ after sending. Firmware stores the bounded payload only in RAM.
 
 **Public AppKit clipboard retrieval has no byte-limited API.** AppKit may
 materialize an oversized immutable string before the native reader can reject
-it. The reader checks its UTF-16 and UTF-8 lengths before allocating its bounded
-UTF-8 payload; it never forwards an oversized string or streams an unbounded
+it. The reader walks Unicode scalars and builds at most 1024 translated ASCII
+bytes, stopping as soon as a character or output length is unsupported. It
+never creates an unbounded UTF-8 copy, forwards an oversized string or streams an unbounded
 clipboard through Python or serial. A strict 1 KiB limit on all transient host
 allocations is not claimed. Swift/AppKit immutable strings, OS clipboard storage,
 kernel pipe/serial buffers, swap and OS-managed diagnostic machinery cannot be
@@ -139,9 +154,12 @@ DESKHOP_TEST_NATIVE_READER="$PWD/build/clipboard/reader" \
   python3 -m unittest discover -s tests -p clipboard_helper_test.py -v
 ```
 
-The native test uses **only `--fixture`**, which reads at most 1025 fixture bytes
+The native test uses **only `--fixture`**, which reads at most 3073 fixture bytes
 from stdin and never calls `NSPasteboard.general`. It covers exact limits,
-negative results and the ASCII/LF/TAB contract. Python tests also exercise all
+the typography map, line endings, expansion/contraction boundaries, malformed
+UTF-8, rejection without partial output and the ASCII/LF/TAB wire contract.
+The fixture bound accommodates every accepted input (at most three UTF-8 source
+bytes per typed byte), plus one overflow sentinel. Python tests also exercise all
 256 byte values, strict frames and padding, CRC/offsets, native timeout/overflow,
 partial serial I/O, stale/replayed requests, disconnects, cleanup, fresh sessions,
 bounded reconnects and content-free error reporting. Actual AppKit permissions,

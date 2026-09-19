@@ -62,7 +62,7 @@ MUTATIONS = [
     ("accept-stale-response", "fw_update.c",
      "&& response_address == expected_address", "&& true"),
     ("config-save-during-update", "utils.c",
-     "if (state->fw.upgrade_in_progress)", "if (false)"),
+     "if (state->fw.upgrade_in_progress || state->failsafe.armed)", "if (false)"),
     ("omit-cross-core-flash-lock", "utils.c",
      "critical_section_enter_blocking(&flash_access_critical_section);",
      "/* mutant: omit flash exclusion */"),

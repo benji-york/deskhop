@@ -1,5 +1,62 @@
 # Diagnostic console: incremental hardware validation
 
+## Retained watchdog record (v0.120 deployed)
+
+`crash` is local and read-only. It returns the current board UID/boot, raw
+watchdog reset reason and a sealed, fixed-size record from the previous boot.
+Only validated fields are exposed. Cold boots and invalid retained data yield
+an empty previous record. `scripts/clipboard_rig/crash.py` decodes the response.
+
+The record contains each core's last task address/detail, first detected
+deadline or stopped-core-1 cause, and a bounded UART/DMA register snapshot.
+Task addresses must be resolved against the ELF for the recorded build, not
+the newest source. No clipboard bytes, heap allocations, flash writes or locks
+are involved. The recorder adds exactly 384 static bytes, retaining the 16 KiB
+runtime floor and both 2 KiB stacks. It observes firmware-lock and RX-cleanup
+phases; runtime/history locks and HardFault registers are not yet instrumented.
+A stopped core 0 can preserve breadcrumbs without a terminal snapshot.
+
+Native sanitizer, real scheduler/watchdog, and real TinyUSB readout checks pass.
+Physical SRAM retention passed all three paired deadline-expiry cycles, with
+records bound to the exact preceding boots/images. See the
+[v0.120 acceptance record](testing/recorder-v120.md). Deliberate core-hang and
+original clipboard-fault recovery remain unverified.
+
+## Local failsafe deadline (v0.119 deployed)
+
+Before a controlled test, `failsafe arm 30` arms a one-shot reboot deadline on
+the USB-connected Pico. Durations are integer seconds from 5 through 300.
+`failsafe status` reports the local board UID, boot ID, arm token, state and
+remaining milliseconds. Cancel with `failsafe cancel <boot>:<token>`, using the
+returned 16 lowercase hex boot digits and 8 lowercase hex token digits.
+Commands apply to one physical board. Arm and verify both local USB connections
+before relying on recovery of both Picos; the UART link is not the recovery path.
+
+Disconnect, USB reset, helper traffic and repeated arm commands do not cancel
+or renew an active deadline. After expiry it cannot be cancelled or rearmed
+until the chip reboots. Reboot starts disarmed. The normal hardware watchdog
+remains enabled after cancellation; while armed it also runs during debugger
+halts. Disarm before deliberate SWD postmortem work.
+
+Arming is rejected while firmware transfer, maintenance, configuration mode or
+a reboot is active. While armed, firmware transfers, flash settings writes and
+bootloader/config-mode entry are rejected. The existing 500 ms watchdog's sole
+refresh path checks the deadline without locks or diagnostic/USB dependencies.
+This can reset live-but-stalled firmware as well as halted cores, but is not a
+power cycle of an external keyboard, mouse or USB hub.
+
+The Python console client exposes explicit `failsafe('arm', seconds=30)`,
+`failsafe('status')` and `failsafe('cancel', boot=..., token=...)` operations.
+The ordinary diagnostic `command()` method remains read-only. After a lost arm
+reply, assume the deadline may be active and resolve with status or verified
+reboot; never blindly retry or start the test without both acknowledgements.
+
+Both physical boards passed cancellation and 20 deadline/re-enumeration cycles
+with both serial sessions closed. Each cycle verified new boot IDs, progressing
+cores, peer communication and cleared arms. Controlled hardware core hangs and
+recovery from the original clipboard failure remain unverified. See the
+[v0.119 evidence record](testing/failsafe-v119.md).
+
 ## Local link snapshot (v0.118 deployed; both local consoles checked)
 
 `link` reads the USB-connected board only. `link watch` prints one fresh line
@@ -462,3 +519,32 @@ It extracts task grouping and names from production tables so the additional
 core 0 task does not shift the meaning of core 1 regression steps or older
 baseline comparisons. Actual host drivers, USB bus timing, and perceived input
 smoothness remain hardware checks.
+
+
+## Short retained report for a screen session (v0.128)
+
+`crash brief` prints at most two short lines from the same startup-validated,
+immutable previous-boot record as `crash`. It does not inspect live registers,
+query the peer, take firmware locks, arm timers or modify retained evidence.
+An illustrative report is:
+
+```
+B 0.128 prev=0.128 reset=1 why=deadline P=2/2 U=197/0/3
+I=12345678 T=20001201/100,20004501/402 D=2b/11/11 R=17/2
+```
+
+`prev` is the recorded firmware build; `reset` is the watchdog reason in hex.
+`why` is `deadline`, `core1_stale`, or `unknown` if no complete terminal snapshot
+survived. `P`, `U`, `D` and the second-line `R` have the same meanings and numeric
+bases as `link`, but describe the retained failure snapshot. `I` is the previous
+boot's metadata CRC in hex. `T` gives core 0 then core 1's most recent sealed
+task address/detail in hex; `-` means no valid breadcrumb. Missing terminal
+fields are `?`, never synthetic zeroes. A cold boot prints `prev=none` and no
+stale details.
+
+Transcribe the first line initially. The second line allows task addresses to
+be resolved against the frozen ELF matching both `prev` and `I`; do not use a
+newer image's symbols. This summary is for human triage. The full `crash` record
+still carries complete boot identities, seals and DMA registers for machine
+verification. SRAM evidence is lost on power removal, so read it after watchdog
+recovery before unplugging B or power-cycling it.

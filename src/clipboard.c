@@ -3,6 +3,7 @@
 #include "clipboard.h"
 #include "clipboard_diagnostics.h"
 #include "diagnostic_history.h"
+#include "test_rig.h"
 #include <limits.h>
 
 #define HELPER_LEASE_US 3000000ull
@@ -10,6 +11,10 @@
 #define HEARTBEAT_US 250000ull
 #define CONTROL_SIZE 54u
 #define CONTROL_FRAGMENTS 9u
+/* A fast source must leave receiver time for USB host work and ring erasure.
+ * This caps bulk data at the rate exercised by the two-board UART bench.
+ * Ordinary input retains UART priority; delayed polls never catch up in bursts. */
+#define DATA_INTERVAL_US 250u
 enum { C_TRIGGER = 1, C_GRANT, C_BEGIN, C_RELEASE, C_CANCEL, C_DONE, C_ALIVE,
        C_COMMIT, C_DATA, C_PULL };
 
@@ -20,7 +25,7 @@ static struct {
     clipboard_text_t text;
     clipboard_request_t request;
     uint8_t tx[CONTROL_SIZE], rx[CONTROL_SIZE];
-    uint64_t boot, helper, helper_seen, peer_seen, heartbeat_due, deadline;
+    uint64_t boot, helper, helper_seen, peer_seen, heartbeat_due, deadline, data_due;
     uint64_t nonce_counter, raw_busy, peer_boot, last_trigger_boot;
     uint64_t diagnostic_f23_down;
     hid_interface_t *trigger_iface;
@@ -30,8 +35,18 @@ static struct {
     uint8_t tx_kind, tx_index, rx_kind, rx_index;
     bool initialized, active, waiting_grant, helper_pending, helper_started;
     bool source_ready, begin_sent, commit_sent, release_sent, raw_released;
-    bool trigger_latched, host_leds_known, target;
+    bool trigger_latched, host_leds_known, target, done_pending;
 } clip;
+
+#if DH_TEST_RIG
+static struct {
+    bool sink;
+    volatile bool pending;
+    uint32_t token, taps, reports, hash, down;
+    uint64_t due;
+} bench;
+_Static_assert(MAX_DEVICES * MAX_INTERFACES < 63, "bench needs an unused raw bit");
+#endif
 
 _Static_assert(MAX_DEVICES * MAX_INTERFACES <= 64, "raw keyboard mask capacity");
 _Static_assert(sizeof(clip) <= 1536, "clipboard runtime RAM budget exceeded");
@@ -142,7 +157,9 @@ static void cancel_locked(bool notify, clipboard_diagnostic_reason_t reason) {
     if (active && reason != CLIP_REASON_NONE) trace(CLIP_DIAG_CANCELLED, reason);
     clip.active = clip.waiting_grant = clip.helper_pending = clip.helper_started = false;
     clip.source_ready = clip.begin_sent = clip.commit_sent = clip.release_sent = false;
+    clip.done_pending = false;
     clip.data_offset = clip.rx_index = clip.rx_kind = 0;
+    clip.data_due = 0;
     memset(clip.rx, 0, sizeof(clip.rx));
     clipboard_text_cancel(&clip.text);
     if (notify && active) control(C_CANCEL, 0, 0);
@@ -151,6 +168,10 @@ static void cancel_locked(bool notify, clipboard_diagnostic_reason_t reason) {
     }
     /* The exact F23 latch intentionally survives cancellation until raw key-up. */
 }
+/* Time and lease timestamps must share the firmware-lock ordering. Ingress
+ * callers may have sampled time before blocking on another core; every public
+ * time-taking entry resamples after acquiring the lock. Otherwise a heartbeat
+ * accepted by the other core at T+1 makes unsigned T-peer_seen appear expired. */
 static void check_locked(device_t *state, uint64_t now) {
     if (clip.helper && !helper_live(now)) {
         clip.helper = 0;
@@ -185,6 +206,9 @@ static void check_locked(device_t *state, uint64_t now) {
 
 void clipboard_init(uint64_t boot_session) {
     memset(&clip, 0, sizeof(clip));
+#if DH_TEST_RIG
+    memset(&bench, 0, sizeof(bench));
+#endif
     clip.boot = boot_session;
     clip.initialized = true;
 }
@@ -221,6 +245,11 @@ void clipboard_peer_session(uint64_t boot_session) {
 }
 
 static unsigned interface_index(const hid_interface_t *iface, const device_t *state) {
+#if DH_TEST_RIG
+    /* A private test identity: no physical interface or decoded key state is
+     * overwritten. It traverses the production trigger/release admission. */
+    if (!iface && bench.sink) return 63;
+#endif
     for (unsigned d = 0; d < MAX_DEVICES; ++d)
         for (unsigned i = 0; i < MAX_INTERFACES; ++i)
             if (iface == &state->iface[d][i]) return d * MAX_INTERFACES + i;
@@ -321,6 +350,69 @@ bool clipboard_keyboard_raw(hid_interface_t *iface, const hid_keyboard_report_t 
     firmware_update_unlock();
     return swallow;
 }
+
+#if DH_TEST_RIG
+static bool test_clip_lease(uint32_t token, uint64_t now) {
+    const failsafe_state_t *f = failsafe_status(now);
+    return f->armed && !f->expired && token && token == f->token;
+}
+
+TEST_RIG_CODE bool test_clip_capture(uint32_t token, uint64_t now) {
+    if (!test_clip_lease(token, now)) return false;
+    firmware_update_lock();
+    bool ok = !bench.sink && !clip.active && clip.text.phase == CLIPBOARD_IDLE
+        && !clip.raw_busy && physical_idle(&global_state);
+    if (ok) { bench.sink = true; bench.hash = 2166136261u; }
+    firmware_update_unlock();
+    return ok;
+}
+
+TEST_RIG_CODE bool test_clip_schedule(uint32_t target, uint32_t token, uint64_t now) {
+    if (target > 1 || !test_clip_lease(token, now)
+        || failsafe_remaining_ms(now) < 4000) return false;
+    firmware_update_lock();
+    bool ok = bench.sink && !bench.pending && !bench.taps && !clip.active;
+    if (ok) { bench.pending = true; bench.token = token; bench.due = now + 1500000u; }
+    firmware_update_unlock();
+    if (ok) set_active_output(&global_state, target);
+    return ok;
+}
+
+TEST_RIG_CODE test_clip_status_t test_clip_status(void) {
+    firmware_update_lock();
+    test_clip_status_t result = {bench.sink, bench.pending, bench.taps,
+        bench.reports, bench.hash, bench.down, clip.active, global_state.active_output};
+    firmware_update_unlock();
+    return result;
+}
+
+TEST_RIG_CODE void test_clip_stop(void) {
+    firmware_update_lock(); bench.pending = false; firmware_update_unlock();
+    /* Capture remains sticky; a lost controller must never expose test keys. */
+}
+
+/* Called on the physical keyboard's core, outside all firmware locks. The
+ * host first proves that BOTH boards have sticky capture and live deadlines. */
+TEST_RIG_CODE void test_clip_task(void) {
+    if (!bench.pending) return;
+    uint64_t now = time_us_64();
+    firmware_update_lock();
+    bool fire = bench.pending && now >= bench.due;
+    if (fire) {
+        bench.pending = false;
+        /* Arm/cancel owns this lock. Core 1 only reads the deadline; it must
+         * never call the core-0-only expiry evaluator. */
+        const failsafe_state_t *f = &global_state.failsafe;
+        fire = f->armed && f->token == bench.token && now < f->deadline_us;
+        if (fire) ++bench.taps;
+    }
+    firmware_update_unlock();
+    if (!fire) return;
+    const hid_keyboard_report_t down = {.keycode = {HID_KEY_F23}}, up = {0};
+    clipboard_keyboard_raw(NULL, &down, &global_state);
+    clipboard_keyboard_raw(NULL, &up, &global_state);
+}
+#endif
 void clipboard_physical_disconnect(hid_interface_t *iface, device_t *state) {
     firmware_update_lock();
     unsigned index = interface_index(iface, state);
@@ -347,6 +439,7 @@ void clipboard_mouse_buttons(hid_interface_t *iface, uint8_t old_buttons,
 
 bool clipboard_helper_open(uint64_t session, uint64_t now) {
     firmware_update_lock();
+    now = time_us_64();
     device_t *state = &global_state;
     bool ok = clip.initialized && session && state->board_role < 2
         && state->tud_connected && !state->config_mode_active && !state->reboot_requested
@@ -367,12 +460,14 @@ void clipboard_helper_close(uint64_t now) {
 }
 void clipboard_helper_keepalive(uint64_t now) {
     firmware_update_lock();
+    now = time_us_64();
     if (helper_live(now)) clip.helper_seen = now;
     else { clip.helper = 0; if (clip.active && !clip.target) cancel_locked(true, CLIP_REASON_HELPER_EXPIRED); }
     firmware_update_unlock();
 }
 bool clipboard_helper_active(uint64_t now) {
     firmware_update_lock();
+    now = time_us_64();
     check_locked(&global_state, now);
     bool live = helper_live(now);
     firmware_update_unlock(); return live;
@@ -389,7 +484,9 @@ bool clipboard_helper_poll(clipboard_request_t *request) {
 }
 bool clipboard_helper_reply_begin(const clipboard_request_t *request, uint8_t status,
                                   uint16_t length, uint32_t crc, uint64_t now) {
-    firmware_update_lock(); check_locked(&global_state, now);
+    firmware_update_lock();
+    now = time_us_64();
+    check_locked(&global_state, now);
     bool valid = clip.active && !clip.target && clip.helper_started && !clip.waiting_grant
         && !clip.source_ready && clip.text.phase == CLIPBOARD_IDLE
         && request_equal(request, &clip.request);
@@ -407,14 +504,18 @@ bool clipboard_helper_reply_begin(const clipboard_request_t *request, uint8_t st
     firmware_update_unlock(); return valid;
 }
 bool clipboard_helper_reply_chunk(uint16_t offset, const uint8_t *data, size_t length, uint64_t now) {
-    firmware_update_lock(); check_locked(&global_state, now);
+    firmware_update_lock();
+    now = time_us_64();
+    check_locked(&global_state, now);
     bool valid = clip.active && !clip.target && clip.helper_started
         && clipboard_text_append(&clip.text, offset, data, length, now);
     if (!valid) cancel_locked(true, CLIP_REASON_PAYLOAD_INVALID);
     firmware_update_unlock(); return valid;
 }
 bool clipboard_helper_reply_commit(uint64_t now) {
-    firmware_update_lock(); check_locked(&global_state, now);
+    firmware_update_lock();
+    now = time_us_64();
+    check_locked(&global_state, now);
     bool valid = clip.active && !clip.target && clip.helper_started && clipboard_text_commit(&clip.text, now);
     if (valid) {
         trace(CLIP_DIAG_PAYLOAD_READY, CLIP_REASON_NONE);
@@ -429,13 +530,24 @@ bool clipboard_helper_reply_commit(uint64_t now) {
  * the complete context, offset and byte. COMMIT validates the entire payload. */
 bool clipboard_next_tx(uart_packet_t *packet, uint64_t now) {
     firmware_update_lock();
+    now = time_us_64();
     device_t *state = &global_state;
     check_locked(state, now);
+    /* Finish any partly sent heartbeat before announcing completion. Keep the
+     * transaction active until then so a new trigger cannot reuse its binding. */
+    if (!clip.tx_kind && clip.active && clip.target && clip.done_pending) {
+        clip.done_pending = false;
+        clip.active = false;
+        trace(CLIP_DIAG_DONE, CLIP_REASON_NONE);
+        control(C_DONE, 0, 0);
+    }
     if (!clip.tx_kind && clip.active && !clip.target && !clip.waiting_grant) {
         if (clip.source_ready && !clip.begin_sent) {
             control(C_BEGIN, clip.text.length, clip.text.expected_crc);
             clip.begin_sent = true;
         } else if (clip.source_ready && clip.data_offset < clip.text.length) {
+            if (now < clip.data_due) { firmware_update_unlock(); return false; }
+            clip.data_due = now + DATA_INTERVAL_US;
             *packet = (uart_packet_t){.type = CLIPBOARD_MSG};
             packet->data[0] = C_DATA;
             packet->data[1] = clip.data_offset;
@@ -592,22 +704,26 @@ static void receive_control(uint8_t kind, device_t *state, uint64_t now) {
 void clipboard_receive(uint8_t type, const uint8_t payload[8], uint64_t now) {
     if (type != CLIPBOARD_MSG) return;
     firmware_update_lock();
+    now = time_us_64();
     device_t *state = &global_state;
     check_locked(state, now);
     uint8_t kind = payload[0], index = payload[1];
     if (kind == C_DATA) {
         if (clip.target && clip.active && !clip.waiting_grant) {
             uint16_t offset = payload[1] | (uint16_t)payload[2] << 8;
-            bool valid = clip.rx_index == 0 && clip.text.phase == CLIPBOARD_RECEIVING
-                && offset == clip.text.received && offset < clip.text.length
-                && data_crc(offset, payload[3]) == read32(payload + 4);
-            if (!valid || !clipboard_text_append(&clip.text, offset, payload + 3, 1, now))
+            if (clip.rx_index != 0 || clip.text.phase != CLIPBOARD_RECEIVING)
+                cancel_locked(true, CLIP_REASON_DATA_STATE);
+            else if (offset != clip.text.received || offset >= clip.text.length)
+                cancel_locked(true, CLIP_REASON_DATA_ORDER);
+            else if (data_crc(offset, payload[3]) != read32(payload + 4))
+                cancel_locked(true, CLIP_REASON_DATA_CRC);
+            else if (!clipboard_text_append(&clip.text, offset, payload + 3, 1, now))
                 cancel_locked(true, CLIP_REASON_PROTOCOL);
             else clip.peer_seen = now;
         }
     } else if (((kind >= C_TRIGGER && kind <= C_COMMIT) || kind == C_PULL) && index < CONTROL_FRAGMENTS) {
         if (index == 0 && clip.rx_index == 0) clip.rx_kind = kind;
-        if (kind != clip.rx_kind || index != clip.rx_index) cancel_locked(true, CLIP_REASON_PROTOCOL);
+        if (kind != clip.rx_kind || index != clip.rx_index) cancel_locked(true, CLIP_REASON_CONTROL_ORDER);
         else {
             memcpy(clip.rx + 6 * index, payload + 2, 6);
             if (++clip.rx_index == CONTROL_FRAGMENTS) {
@@ -619,6 +735,24 @@ void clipboard_receive(uint8_t type, const uint8_t payload[8], uint64_t now) {
     } else cancel_locked(true, CLIP_REASON_PROTOCOL);
     firmware_update_unlock();
 }
+
+#if DH_TEST_RIG
+static bool TEST_RIG_CODE capture_submit(const hid_keyboard_report_t *report, bool releasing) {
+    /* Exercise the real endpoint without typing fixture bytes. A cancellation
+     * report already contains only preserved physical keys. */
+    hid_keyboard_report_t wire = {0};
+    if (releasing) wire = *report;
+    if (!tud_hid_keyboard_report(REPORT_ID_KEYBOARD, wire.modifier, wire.keycode)) return false;
+    ++bench.reports;
+    bench.down = 0;
+    const uint8_t *captured = (const uint8_t *)report;
+    for (unsigned i = 0; i < sizeof(*report); ++i) {
+        bench.hash = (bench.hash ^ captured[i]) * 16777619u;
+        bench.down |= captured[i];
+    }
+    return true;
+}
+#endif
 
 void clipboard_usb_task(device_t *state) {
     firmware_update_lock();
@@ -637,14 +771,19 @@ void clipboard_usb_task(device_t *state) {
         /* A cancellation release must preserve real keys that won the race. */
         if (clip.text.phase == CLIPBOARD_RELEASING && CURRENT_BOARD_IS_ACTIVE_OUTPUT)
             combine_kbd_states(state, &report);
-        if (tud_hid_keyboard_report(REPORT_ID_KEYBOARD, report.modifier, report.keycode)) {
+        bool accepted;
+#if DH_TEST_RIG
+        if (bench.sink) {
+            accepted = capture_submit(&report, clip.text.phase == CLIPBOARD_RELEASING);
+        } else
+#endif
+            accepted = tud_hid_keyboard_report(REPORT_ID_KEYBOARD, report.modifier, report.keycode);
+        if (accepted) {
             if (clip.active && clip.text.phase == CLIPBOARD_TYPING && !clip.text.index && !clip.text.down)
                 trace(CLIP_DIAG_TYPING, CLIP_REASON_NONE);
             clipboard_text_accepted(&clip.text, now);
             if (clip.active && clip.text.phase == CLIPBOARD_IDLE) {
-                trace(CLIP_DIAG_DONE, CLIP_REASON_NONE);
-                clip.active = false;
-                control(C_DONE, 0, 0);
+                clip.done_pending = true;
             }
         }
     }

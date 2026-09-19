@@ -14,6 +14,8 @@
 #include "clipboard.h"
 #include "ram_clear.h"
 #include "diagnostic_peer.h"
+#include "diagnostic_crash.h"
+#include "test_rig.h"
 
 _Static_assert(ACTIVITY_OUTPUT_COUNT == NUM_SCREENS,
                "activity synchronization must cover every DeskHop output");
@@ -25,7 +27,9 @@ void task_scheduler(device_t *state, task_t *task) {
         return;
 
     task->next_run = current_time + task->frequency;
+    diagnostic_crash_task((uint32_t)(uintptr_t)task->exec, CRASH_TASK_ENTER);
     task->exec(state);
+    diagnostic_crash_phase(CRASH_TASK_EXIT);
 }
 
 /* ================================================== *
@@ -41,10 +45,17 @@ void kick_watchdog_task(device_t *state) {
     /* If a reboot is requested, we'll stop updating watchdog */
     if (state->reboot_requested)
         return;
+    if (failsafe_expired(time_us_64())) {
+        diagnostic_crash_latch(CRASH_DEADLINE);
+        return;
+    }
 
     /* If core1 stops updating the timestamp, we'll stop kicking the watchog and reboot */
-    if ((uint32_t)(current_time - core1_last_loop_pass) < CORE1_HANG_TIMEOUT_US)
+    if ((uint32_t)(current_time - core1_last_loop_pass) < CORE1_HANG_TIMEOUT_US) {
+        diagnostic_crash_resumed();
         watchdog_update();
+    } else
+        diagnostic_crash_latch(CRASH_CORE1_STALE);
 }
 
 /* ================================================== *
@@ -232,7 +243,7 @@ void heartbeat_output_task(device_t *state) {
 
     /* Config-mode timeout and BOOTSEL probing touch flash state. Heartbeats do
        not, and must continue during a pull so a stalled peer can recover. */
-    if (!state->fw.upgrade_in_progress && !state->maintenance_reserved && state->config_mode_active) {
+    if (!state->fw.upgrade_in_progress && !state->maintenance_reserved && !state->failsafe.armed && state->config_mode_active) {
         /* Leave config mode if timeout expired and user didn't click exit */
         if (time_us_64() > state->config_mode_timer)
             reboot();
@@ -243,7 +254,7 @@ void heartbeat_output_task(device_t *state) {
 
 #ifdef DH_DEBUG
     /* Holding the button invokes bootsel firmware upgrade */
-    if (!state->fw.upgrade_in_progress && !state->maintenance_reserved && is_bootsel_pressed())
+    if (!state->fw.upgrade_in_progress && !state->maintenance_reserved && !state->failsafe.armed && is_bootsel_pressed())
         reset_usb_boot(1 << PICO_DEFAULT_LED_PIN, 0);
 #endif
 
@@ -413,6 +424,9 @@ void firmware_upgrade_task(device_t *state) {
 }
 
 void packet_receiver_task(device_t *state) {
+#if DH_TEST_RIG
+    test_clip_task();
+#endif
     uint32_t current_pointer
         = (uint32_t)DMA_RX_BUFFER_SIZE - dma_channel_hw_addr(state->dma_rx_channel)->transfer_count;
     uint32_t delta = get_ptr_delta(current_pointer, state);

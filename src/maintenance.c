@@ -40,7 +40,8 @@ static maintenance_start_t safety_locked(uint64_t now_us) {
             && !expired(now_us, global_state.maintenance_source_last_us,
                         MAINTENANCE_SOURCE_LEASE_US)))
         return MAINTENANCE_UPDATE_ACTIVE;
-    if (global_state.config_bootloader_peer_pending || global_state.config_bootloader_local_pending)
+    if (global_state.failsafe.armed || global_state.config_bootloader_peer_pending
+        || global_state.config_bootloader_local_pending)
         return MAINTENANCE_BUSY;
     return MAINTENANCE_STARTED;
 }

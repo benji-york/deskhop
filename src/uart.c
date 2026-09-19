@@ -17,6 +17,7 @@
 #include "diagnostic_verify.h"
 #include "maintenance.h"
 #include "ram_clear.h"
+#include "test_rig.h"
 
 /* ================================================== *
  * ===============  Sending Packets  ================ *
@@ -139,7 +140,11 @@ void process_uart_tx_task(device_t *state) {
      * always wins; at most the one DMA frame already selected can precede new HID. */
     if (!queue_try_remove(&state->uart_tx_queue, &packet)
         && !firmware_batch_next_tx(state, &packet)
-        && !clipboard_next_tx(&packet, time_us_64()))
+        && !clipboard_next_tx(&packet, time_us_64())
+#if DH_TEST_RIG
+        && !(packet.type = CLIPBOARD_MSG, test_rig_next(packet.data, time_us_64()))
+#endif
+        )
         return;
 
     if (!maintenance_packet_allowed(packet.type, packet.data, time_us_64())) {
@@ -163,6 +168,9 @@ static void handle_verify_request(uart_packet_t *packet, device_t *state) {
 
 static void handle_clipboard(uart_packet_t *packet, device_t *state) {
     (void)state;
+#if DH_TEST_RIG
+    test_rig_receive(packet->data);
+#endif
     clipboard_receive(packet->type, packet->data, time_us_64());
 }
 
