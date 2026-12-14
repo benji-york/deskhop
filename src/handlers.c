@@ -85,12 +85,12 @@ static bool set_border_position(device_t *state, uint8_t output, border_size_t *
     return true;
 }
 
-void _screensaver_set(device_t *state, uint8_t value) {
-    if (CURRENT_BOARD_IS_ACTIVE_OUTPUT) {
-        config_set_screensaver_mode(state, BOARD_ROLE, value);
-    } else
-        send_value(value, SCREENSAVER_MSG);
-};
+static void override_active_screensaver(device_t *state, uint8_t mode) {
+    if (CURRENT_BOARD_IS_ACTIVE_OUTPUT)
+        screensaver_override(state, mode);
+    else
+        send_value(mode, SCREENSAVER_MSG);
+}
 
 /* This key combo records switch y top coordinate for different-size monitors  */
 void screen_border_hotkey_handler(device_t *state, hid_keyboard_report_t *report) {
@@ -200,33 +200,17 @@ void mouse_zoom_hotkey_handler(device_t *state, hid_keyboard_report_t *report) {
 
 /* When pressed, enables the pong screensaver on active output */
 void enable_screensaver_pong_hotkey_handler(device_t *state, hid_keyboard_report_t *report) {
-    config_t config;
-    config_snapshot(state, &config);
-    uint8_t desired_mode = config.output[BOARD_ROLE].screensaver.mode;
-
-    /* If the user explicitly asks for pong screensaver to be active, ignore config and turn it on */
-    if (desired_mode == DISABLED || desired_mode == JITTER)
-        desired_mode = PONG;
-
-    _screensaver_set(state, desired_mode);
+    override_active_screensaver(state, PONG);
 }
 
 /* When pressed, enables the jitter screensaver on active output */
 void enable_screensaver_jitter_hotkey_handler(device_t *state, hid_keyboard_report_t *report) {
-    config_t config;
-    config_snapshot(state, &config);
-    uint8_t desired_mode = config.output[BOARD_ROLE].screensaver.mode;
-
-    /* If the user explicitly asks for jitter screensaver to be active, ignore config and turn it on */
-    if (desired_mode == DISABLED || desired_mode == PONG)
-        desired_mode = JITTER;
-
-    _screensaver_set(state, desired_mode);
+    override_active_screensaver(state, JITTER);
 }
 
 /* When pressed, disables the screensaver on active output */
 void disable_screensaver_hotkey_handler(device_t *state, hid_keyboard_report_t *report) {
-    _screensaver_set(state, DISABLED);
+    override_active_screensaver(state, DISABLED);
 }
 
 /* Put the device into a special configuration mode */
@@ -504,7 +488,7 @@ void handle_wipe_config_msg(uart_packet_t *packet, device_t *state) {
 void handle_screensaver_msg(uart_packet_t *packet, device_t *state) {
     for (unsigned i = 1; i < PACKET_DATA_LENGTH; ++i)
         if (packet->data[i]) return;
-    config_set_screensaver_mode(state, BOARD_ROLE, packet->data[0]);
+    screensaver_override(state, packet->data[0]);
 }
 
 /* Process consumer control message */

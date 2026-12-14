@@ -80,6 +80,7 @@ class Simulation:
             lib=C.CDLL(str(path), mode=C.RTLD_LOCAL)
             signatures={
                 'sim_init':([C.c_uint8,CALLBACK],None),'sim_destroy':([],None),
+                'sim_load_config':([],None),
                 'sim_set_time':([C.c_uint64],None),'sim_get':([C.c_int,C.c_int],C.c_int64),
                 'sim_set':([C.c_int,C.c_int,C.c_int64],None),'sim_task':([C.c_int],None),
                 'sim_core_step':([C.c_int],None),'sim_frequency':([C.c_int],C.c_uint64),'sim_rx_byte':([C.c_uint8],None),

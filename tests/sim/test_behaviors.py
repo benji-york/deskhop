@@ -451,6 +451,69 @@ def saver_pulse(s, node, *, y=None):
         s.expect_report(node, REL_MOUSE_ID, host_mouse(y=y, relative=True))
 
 
+def jitter_calibration(s, focused, *, startup):
+    """L3-X/J affects one running output; L3-Y must not persist that override."""
+    attach(s)
+    for node in (0, 1):
+        for output in (0, 1):
+            s.do(node, 'set', 'ss_mode', output, startup)
+            s.do(node, 'set', 'ss_idle', output, 2000000)
+            s.do(node, 'set', 'ss_inactive', output, 0)
+    if focused:
+        key(s, 0, F24)  # Sofle L3-S
+        key(s)
+    pump(s)
+    for node in (0, 1):
+        s.expect(node, 'output', focused)
+
+    starts_enabled = startup == 2  # Jitter
+    key(s, CTRL_SHIFT, 0x1b if starts_enabled else 0x0d)  # X disables; J enables
+    key(s)
+    pump(s)
+    for node in (0, 1):
+        s.check('event_count', node, 'erase', 0)
+    s.do(focused, 'set', 'y', 0, 1000)
+    key(s, 0x20, 0x45, 0x1c)  # L3-Y: Right Shift + F12 + Y
+    key(s)
+    pump(s)
+
+    # Calibration must neither undo the temporary override nor apply it
+    # to the other host. Observe actual HID output, not a mode flag.
+    at(s, 10000000)
+    saver_pulse(s, focused, y=None if starts_enabled else -2)
+    saver_pulse(s, 1 - focused, y=-2 if starts_enabled else None)
+
+    # Exercise the boot-time configuration loader on both simulated flash
+    # sectors. Poison the live border so a no-op reload can't pass.
+    for node in (0, 1):
+        s.check('event_count', node, 'program', 1)
+        s.do(node, 'set', 'border_top', focused, 0)
+        s.do(node, 'load_config')
+        s.expect(node, 'border_top', 1000, index=focused)
+        for output in (0, 1):
+            s.expect(node, 'ss_mode', startup, index=output)
+    settings = 2 * 1024 * 1024 - 4096
+    assert s.flash(0, settings, 4096) == s.flash(1, settings, 4096)
+    at(s, 20000000)
+    saver_pulse(s, focused, y=-2 if starts_enabled else None)
+
+
+def scenario_jitter_disable_calibration_a(s):
+    jitter_calibration(s, 0, startup=2)
+
+
+def scenario_jitter_disable_calibration_b(s):
+    jitter_calibration(s, 1, startup=2)
+
+
+def scenario_jitter_enable_calibration_a(s):
+    jitter_calibration(s, 0, startup=0)
+
+
+def scenario_jitter_enable_calibration_b(s):
+    jitter_calibration(s, 1, startup=0)
+
+
 def heartbeat(s):
     for node in (0, 1):
         s.do(node, 'task', HEARTBEAT_TASK)

@@ -30,6 +30,18 @@ app matches the local build bundle. The matching distribution is
 The firmware archive did not capture the Swift sources. Do not use the
 firmware tag to reinstall this helper: its Swift sources lack serial discovery.
 
+## v0.132: temporary keep-awake modes
+
+Through v0.131, L3-X or L3-J followed by L3-Y could save a temporary mode on
+only one Pico. Starting in v0.132, calibration saves the border on both boards
+without persisting or cancelling the hotkey override. The same applies to
+the native Pong shortcut. No settings migration is needed.
+
+If an older calibration save already left the modes out of sync, the firmware
+cannot infer which mode you wanted. In Web Config, explicitly change the
+affected mode, select the desired value again, then Save and check that both
+Picos confirm it. A plain Save may not resend an unchanged field.
+
 ## v0.131 deployment: guarded maintenance shortcuts
 
 On 2026-12-14, A was flashed over serial-initiated PICOBOOT and B updated
@@ -1766,8 +1778,11 @@ both machines eligible for their configured keep-awake behavior. Web Config's
 `Auto-start Jitter on both outputs` checkbox is a single control over the two
 persisted output modes: checked saves both as Jitter, while unchecked saves both
 as Disabled. If the advanced per-output Mode controls disagree, the checkbox is
-shown indeterminate. Layer 3 J/S/X only alter the selected output's runtime mode
-and do not save it.
+shown indeterminate. On the Sofle, L3-J and L3-X override the selected
+output's mode; L3-S switches focus. The native Left Control + Right Shift + S
+chord selects Pong. As of v0.132, these overrides survive focus switches and
+calibration saves but not a reboot, configuration reload, or explicit mode
+edit for that output. Web Config reads the configured mode, not the override.
 
 Auto-start was verified on the installed hardware on 2026-09-12 without using
 Layer 3 J. Output A's idle delay was temporarily shortened to 5,000,000 µs, the

@@ -23,6 +23,7 @@ static void drain(void) {
 static void fresh(void) {
     drain();
     global_state.config = default_config;
+    global_state.screensaver_override_active = false;
     global_state.active_output = 0;
     global_state.board_role = 0;
     global_state.config_mode_active = true;
@@ -271,11 +272,61 @@ static void synchronization_and_calibration(void) {
     screen_border_hotkey_handler(&global_state, NULL);
     assert(global_state.config.output[0].border.bottom == 31000);
     drain();
+}
+static uint8_t effective_mode(void) {
+    screensaver_t saver;
+    uint32_t timeout;
+    assert(screensaver_snapshot(&global_state, &saver, &timeout));
+    assert(timeout == global_state.config.screensaver_system_timeout_sec);
+    return saver.mode;
+}
+static void runtime_screensaver_modes(void) {
+    fresh();
+    uint32_t digest = config_digest(&global_state);
     for (unsigned value = 0; value <= 255; ++value) {
-        uint8_t before = global_state.config.output[0].screensaver.mode;
+        uint8_t before = effective_mode();
         uart_packet_t packet = {.type = SCREENSAVER_MSG, .data = {value}};
         handle_screensaver_msg(&packet, &global_state);
-        assert(global_state.config.output[0].screensaver.mode == (value <= 2 ? value : before));
+        assert(effective_mode() == (value <= 2 ? value : before));
+        assert(config_digest(&global_state) == digest);
+    }
+    for (unsigned role = 0; role < 2; ++role) {
+        fresh();
+        global_state.board_role = global_state.active_output = role;
+        uint8_t local = role ? 49 : 19, remote = role ? 19 : 49;
+        enable_screensaver_pong_hotkey_handler(&global_state, NULL);
+        assert(effective_mode() == PONG);
+        uart_packet_t malformed = {.type = SCREENSAVER_MSG, .data = {DISABLED, 1}};
+        handle_screensaver_msg(&malformed, &global_state);
+        set(local, 3, false);       /* Invalid edits can't clear an override. */
+        set(remote, DISABLED, true);
+        set(83, 123, false);
+        assert(effective_mode() == PONG);
+
+        /* Web Config must display and save startup values, not Pong. */
+        dispatch((uart_packet_t){.type = GET_VAL_MSG, .data = {local}}, false);
+        hid_generic_pkt_t reply;
+        uart_packet_t decoded;
+        assert(queue_try_remove(&global_state.hid_queue_out, &reply));
+        assert(read_config_packet(reply.data, reply.len, &decoded));
+        assert(decoded.data[0] == local && decoded.data[1] == JITTER);
+        uint32_t actual;
+        digest = config_digest(&global_state);
+        assert(config_save_confirmed(&global_state, digest, &actual) == CONFIG_CONFIRM_OK);
+        assert(actual == digest && effective_mode() == PONG);
+        load_config(&global_state);
+        assert(effective_mode() == JITTER);
+
+        /* An intentional mode edit replaces even a different live override. */
+        enable_screensaver_pong_hotkey_handler(&global_state, NULL);
+        set(local, DISABLED, role != 0);
+        assert(effective_mode() == DISABLED);
+        digest = config_digest(&global_state);
+        assert(config_save_confirmed(&global_state, digest, &actual) == CONFIG_CONFIRM_OK);
+        enable_screensaver_jitter_hotkey_handler(&global_state, NULL);
+        assert(effective_mode() == JITTER);
+        load_config(&global_state);
+        assert(effective_mode() == DISABLED);
     }
 }
 static void preserved_timer_consumer(void) {
@@ -319,6 +370,7 @@ int main(void) {
     readonly_unknown_padding();
     cross_field_edits_and_consumers();
     synchronization_and_calibration();
+    runtime_screensaver_modes();
     preserved_timer_consumer();
     sim_destroy();
     printf("configuration: %u direct/proxy field and padding cases, round trips, cross-field edits, calibration/sync and safe mouse consumers passed\n", checks);

@@ -217,7 +217,14 @@ bool config_set_value64(device_t *state, uint8_t index, uint64_t decoded) {
             out->screen_index = out->screen_count;
     }
     bool valid = config_validate(&candidate);
-    if (valid) memcpy(&state->config, &candidate, sizeof(candidate));
+    if (valid) {
+        memcpy(&state->config, &candidate, sizeof(candidate));
+        /* An explicit mode edit supersedes this output's temporary hotkey.
+         * Both Picos also receive edits for the other output. */
+        if ((index == 19 && state->board_role == OUTPUT_A)
+            || (index == 49 && state->board_role == OUTPUT_B))
+            state->screensaver_override_active = false;
+    }
     config_unlock();
     return valid;
 }
@@ -234,10 +241,27 @@ bool config_set_border(device_t *state, uint8_t output, const border_size_t *bor
     return valid;
 }
 
-bool config_set_screensaver_mode(device_t *state, uint8_t output, uint8_t mode) {
-    if (output >= NUM_SCREENS) return false;
-    const uint8_t value[7] = {mode};
-    return config_set_value(state, output == OUTPUT_A ? 19 : 49, value);
+void screensaver_override(device_t *state, uint8_t mode) {
+    if (state->board_role >= NUM_SCREENS || mode > MAX_SS_VAL)
+        return;
+    config_lock();
+    state->screensaver_override_mode = mode;
+    state->screensaver_override_active = true;
+    config_unlock();
+}
+
+/* Only the motion task sees the effective mode. Web Config, digests and
+ * calibration saves all continue to use the configured startup modes. */
+bool screensaver_snapshot(const device_t *state, screensaver_t *settings, uint32_t *system_timeout_sec) {
+    if (state->board_role >= NUM_SCREENS)
+        return false;
+    config_lock();
+    *settings = state->config.output[state->board_role].screensaver;
+    *system_timeout_sec = state->config.screensaver_system_timeout_sec;
+    if (state->screensaver_override_active)
+        settings->mode = state->screensaver_override_mode;
+    config_unlock();
+    return true;
 }
 
 #if defined(__GNUC__) && !defined(__clang__)
@@ -609,6 +633,7 @@ void load_config(device_t *state) {
 
     config_lock();
     memcpy(&state->config, running_config, sizeof(config_t));
+    state->screensaver_override_active = false;
     config_unlock();
     if (migrated)
         save_config(state);

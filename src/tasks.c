@@ -200,33 +200,32 @@ void screensaver_task(device_t *state) {
         10000000, /* JITTER, once every 10 sec is more than enough */
     };
     static uint32_t last_pointer_move = 0;
-    if (BOARD_ROLE >= NUM_SCREENS)
+    screensaver_t screensaver;
+    uint32_t system_timeout_sec;
+    if (!screensaver_snapshot(state, &screensaver, &system_timeout_sec))
         return;
 
-    config_t config;
-    config_snapshot(state, &config);
     uint64_t now = time_us_64();
-    const screensaver_t *screensaver = &config.output[BOARD_ROLE].screensaver;
     uint64_t last_activity = state->last_activity[BOARD_ROLE];
     uint64_t inactivity_period = now >= last_activity ? now - last_activity : 0;
 
     /* If we're not enabled, nothing to do here. */
-    if (screensaver->mode == DISABLED)
+    if (screensaver.mode == DISABLED)
         return;
 
     /* System is still not idle for long enough to activate or screensaver mode is not supported */
-    if (inactivity_period < screensaver->idle_time_us || screensaver->mode > MAX_SS_VAL)
+    if (inactivity_period < screensaver.idle_time_us || screensaver.mode > MAX_SS_VAL)
         return;
 
     /* We exceeded the maximum permitted screensaver runtime */
     /* Subtract only after the idle threshold check. Adding two preserved
        64-bit timers could wrap and stop an otherwise unlimited-long run. */
-    if (screensaver->max_time_us
-        && inactivity_period - screensaver->idle_time_us > screensaver->max_time_us)
+    if (screensaver.max_time_us
+        && inactivity_period - screensaver.idle_time_us > screensaver.max_time_us)
         return;
 
     /* If we're the selected output and we can only run on inactive output, nothing to do here. */
-    if (screensaver->only_if_inactive && CURRENT_BOARD_IS_ACTIVE_OUTPUT)
+    if (screensaver.only_if_inactive && CURRENT_BOARD_IS_ACTIVE_OUTPUT)
         return;
 
     /* Keep both computers awake while either is genuinely in use, but stop all
@@ -237,11 +236,11 @@ void screensaver_task(device_t *state) {
                                       state->direct_activity_valid,
                                       state->peer_activity,
                                       state->peer_activity_valid),
-            config.screensaver_system_timeout_sec))
+            system_timeout_sec))
         return;
 
     /* We're active! Now check if it's time to move the cursor yet. */
-    if (time_us_32() - last_pointer_move < delays[screensaver->mode])
+    if (time_us_32() - last_pointer_move < delays[screensaver.mode])
         return;
 
     /* Return, if we're not connected or the host is suspended */
@@ -250,7 +249,7 @@ void screensaver_task(device_t *state) {
     }
 
     mouse_report_t *report;
-    switch (screensaver->mode) {
+    switch (screensaver.mode) {
         case PONG:
             report = screensaver_pong(state);
             break;

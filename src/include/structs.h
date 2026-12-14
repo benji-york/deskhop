@@ -122,6 +122,9 @@ typedef struct {
     uint64_t peer_activity[NUM_SCREENS];   // Physical input originating on the peer Pico
     uint8_t direct_activity_valid;          // Bitmask for direct_activity
     uint8_t peer_activity_valid;            // Bitmask for peer_activity
+    // Only this Pico drives its host. Protected by the config lock, never persisted.
+    bool screensaver_override_active;       // DISABLED is itself a valid override
+    uint8_t screensaver_override_mode;
     bool led_input_seen;                    // A local input edge occurred, even at time zero
     uint64_t led_input_local, led_input_peer; // Core 1, both in this Pico's clock
     uint32_t core1_last_loop_pass;       // Timestamp of last core1 loop execution

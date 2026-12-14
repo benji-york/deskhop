@@ -144,8 +144,10 @@ This keep-awake feature emits synthetic pointer motion after an output has been
 idle for the configured interval. Jitter sends a nearly invisible relative
 movement every ten seconds; Pong visibly bounces the pointer around the screen.
 The Web Config **Auto-start Jitter on both outputs** checkbox enables or disables
-Jitter persistently for both computers, while the keyboard shortcuts remain
-temporary runtime overrides. Real DeskHop input on either computer keeps both
+Jitter persistently for both computers. Starting in v0.132, the keyboard
+shortcuts override only the selected output until reboot or an explicit
+mode edit for that output. Saving cursor-height calibration does not save
+or cancel the override. Real DeskHop input on either computer keeps both
 outputs eligible, and the system idle timeout eventually stops synthetic motion
 after you leave.
 

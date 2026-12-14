@@ -378,6 +378,10 @@ void sim_destroy(void) {
     queue_free(&global_state.kbd_queue); queue_free(&global_state.mouse_queue);
     queue_free(&global_state.uart_tx_queue); queue_free(&global_state.hid_queue_out);
 }
+/* Use the boot-time config loader without resetting the simulated USB link. */
+void sim_load_config(void) {
+    load_config(&global_state);
+}
 void sim_host(int connect,int suspend) {
     if (stopped) return;
     bool changed=mounted!=(bool)connect;
@@ -651,6 +655,7 @@ int64_t sim_get(int field,int index) {
       case 27:return dma_channel_is_busy(s->dma_tx_channel);
       case 28:return !!(uart_get_hw(SERIAL_UART)->fr & UART_UARTFR_BUSY_BITS);
       case 29:return s->fw.upgrade_in_progress;
+      case 30:assert(index >= 0 && index < NUM_SCREENS);return s->config.output[index].screensaver.mode;
       case 39:return gpio_get(GPIO_LED_PIN);
       case 40:return s->zoom_assist[index].debt;
       case 41:return s->zoom_assist[index].overscroll;
