@@ -26,6 +26,7 @@ void process_packet(uart_packet_t *, device_t *);
 void publish_local_modifiers(device_t *);
 void blink_led(device_t *);
 void record_local_activity(device_t *, uint8_t);
+static inline void record_led_input(device_t *state) { (void)state; }
 void queue_packet(const uint8_t *, enum packet_type_e, int);
 uint64_t time_us_64(void);
 void tight_loop_contents(void);

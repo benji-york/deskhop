@@ -152,6 +152,17 @@ void process_uart_tx_task(device_t *state) {
         return;
     }
 
+    if (packet.type == UART_TX_LED_TIMESTAMP) {
+        uint64_t input_us;
+        memcpy(&input_us, packet.data, sizeof(input_us));
+        uint64_t now = time_us_64();
+        if (input_us > now || now - input_us >= LED_IDLE_TIMEOUT_US)
+            return;
+        uint64_t age_us = now - input_us;
+        packet.type = LED_ACTIVITY_MSG;
+        memcpy(packet.data, &age_us, sizeof(age_us));
+    }
+
     write_raw_packet(uart_txbuf, &packet);
     dma_channel_transfer_from_buffer_now(state->dma_tx_channel, uart_txbuf, RAW_PACKET_LENGTH);
     ram_clear(&packet, sizeof(packet));
@@ -228,6 +239,7 @@ const uart_handler_t uart_handler[] = {
     {.type = ZOOM_ASSIST_MSG, .handler = handle_zoom_assist_msg},
     {.type = ZOOM_ASSIST_CLEAR_MSG, .handler = handle_zoom_assist_clear_msg},
     {.type = ACTIVITY_MSG, .handler = handle_activity_msg},
+    {.type = LED_ACTIVITY_MSG, .handler = handle_led_activity_msg},
 
     /* Box control */
     {.type = MOUSE_ZOOM_MSG, .handler = handle_mouse_zoom_msg},

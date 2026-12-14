@@ -75,6 +75,7 @@ enum packet_type_e {
     CONFIG_CONFIRM_ACK_META_MSG = 60,
     CONFIG_CONFIRM_ACK_VALUE_MSG = 61,
     CLIPBOARD_MSG = 62,
+    LED_ACTIVITY_MSG = 63,  // Little-endian age in microseconds of a local physical input edge
 };
 
 typedef enum {

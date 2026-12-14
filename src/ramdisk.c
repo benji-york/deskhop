@@ -143,10 +143,9 @@ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *
         }
     }
 
-    firmware_update_unlock();
-
     /* Provide some visual indication that fw is being uploaded */
     toggle_led();
+    firmware_update_unlock();
     kick_watchdog_task(&global_state);
 
     return (int32_t)bufsize;

@@ -7,7 +7,7 @@ boundaries and minutes of inactivity without a wall-clock wait.
 import struct
 
 from fixtures import KEYBOARD, attach, keyboard, mouse
-from test_transport import decode_frame
+from test_transport import decode_frame, frame
 
 
 # USB HID usages/modifier bits are fixture values, independent of C headers.
@@ -174,12 +174,7 @@ def scenario_f24_releases_held_modifiers(s):
 def scenario_led_focus_and_acknowledgement(s):
     attach(s)
     s.do(1, 'mount', 2, 0, 1, KEYBOARD.hex())
-    pump(s)
-    # Device attachment acknowledges itself; complete that sequence first.
-    for _ in range(5):
-        s.advance(80000)
-        for node in (0, 1):
-            s.do(node, 'task', BLINK_TASK)
+    finish_mount_blinks(s)
     for node in (0, 1):
         s.do(node, 'set', 'led_indicator', 0, 0)
     s.do(0, 'led', 3)  # Host A asks for Num Lock + Caps Lock.
@@ -437,6 +432,174 @@ def scenario_keepawake_inactive_only(s):
     at(s, 90000000)
     saver_pulse(s, 0, y=2)
     saver_pulse(s, 1)
+
+
+HOUR_US = 3600 * 1000000
+
+
+def check_pico_leds(s, selected):
+    """Observe the modeled GPIO, including writes outside ordinary focus sync."""
+    for node in (0, 1):
+        s.do(node, 'task', LED_TASK)
+        s.expect(node, 'pico_led', int(node == selected))
+
+
+def finish_mount_blinks(s):
+    pump(s)  # Deliver both boards' USB-mount identify requests first.
+    for _ in range(5):
+        s.advance(80000)
+        for node in (0, 1):
+            s.do(node, 'task', BLINK_TASK)
+
+
+def scenario_idle_led_boot_boundary(s):
+    attach(s)
+    finish_mount_blinks(s)
+    configure_keepawake(s, timeout=1800)
+    s.do(0, 'set', 'led_indicator', 0, 1)
+    s.do(0, 'led', 1)
+    check_pico_leds(s, 0)
+
+    # Independent timers: Jitter emits USB motion before 30 minutes, then
+    # no further motion and another 30 minutes of normal focus indication.
+    at(s, 1799 * 1000000)
+    for node in (0, 1):
+        saver_pulse(s, node, y=-2)
+    heartbeat(s)
+    at(s, 1800 * 1000000)
+    for node in (0, 1):
+        saver_pulse(s, node)
+    check_pico_leds(s, 0)
+
+    at(s, HOUR_US - 1)
+    check_pico_leds(s, 0)
+    s.advance(33333)  # Next 30 Hz sync. The identify test polls at exact expiry.
+    check_pico_leds(s, None)
+    s.expect(0, 'led', 1)
+
+    # Force actual Jitter output even while dark. Idle HID reports, USB host
+    # re-enumeration, synthetic UART mouse output and heartbeats stay quiet.
+    for node in (0, 1):
+        s.do(node, 'set', 'ss_timeout', 0, 0)
+        saver_pulse(s, node, y=2)
+    pointer(s)
+    key(s)
+    key(s)
+    routed_mouse = host_mouse(y=7, relative=True)
+    s.do(1, 'packet', 35, routed_mouse, True)
+    s.do(0, 'raw', frame(63, HOUR_US.to_bytes(8, 'little')))
+    s.do(0, 'host', 0, 0)
+    s.do(0, 'host', 1, 0)
+    s.do(0, 'led', 4)
+    s.expect(0, 'pico_led', 0)
+    heartbeat(s)
+    s.advance(34000)
+    check_pico_leds(s, None)
+    s.expect_report(0, REL_MOUSE_ID, routed_mouse)
+    s.expect(0, 'led', 4)
+    for suspended in (1, 0):
+        s.do(0, 'host', 1, suspended)
+        s.advance(34000)
+        check_pico_leds(s, None)
+
+
+def scenario_idle_led_paired_wake(s):
+    attach(s)
+    finish_mount_blinks(s)
+    s.do(0, 'set', 'led_indicator', 0, 1)
+    # Exercise input and expiry after the 32-bit microsecond counter wraps.
+    at(s, 2**32 + HOUR_US)
+    check_pico_leds(s, None)
+    s.do(0, 'select', 1)
+    s.do(1, 'led', 4)
+    pump(s)
+    check_pico_leds(s, None)
+    s.expect(0, 'led', 6)  # Host B's Scroll Lock plus the Sofle focus bit.
+
+    key(s, 0, 4, 5)  # A keyboard, B focused. Wake before the next heartbeat.
+    pump(s)
+    s.advance(34000)
+    check_pico_leds(s, 1)
+    s.advance(HOUR_US - 1000000)
+    heartbeat(s)  # A late age announcement must preserve the original deadline.
+    s.advance(1000000)
+    check_pico_leds(s, None)
+    key(s, 0, 5, 4)  # Reordered slots still describe the same held keys.
+    heartbeat(s)
+    s.advance(34000)
+    check_pico_leds(s, None)
+    # A genuine release wakes the focused peer even if the first notice is lost.
+    s.do(0, 'fault', {'drop_types': [63], 'drop_type_count': 1})
+    key(s)
+    pump(s)
+    s.advance(1000000)
+    heartbeat(s)
+    s.advance(34000)
+    check_pico_leds(s, 1)
+
+    s.advance(HOUR_US + 1000000)
+    check_pico_leds(s, None)
+    pointer(s, x=1)  # A single trackball count matters, even on its own host.
+    heartbeat(s)
+    s.advance(34000)
+    check_pico_leds(s, 1)
+    s.do(1, 'select', 0)
+    pump(s)
+    s.advance(34000)
+    check_pico_leds(s, 0)  # A learned about B's locally delivered input.
+
+    for report in ({'buttons': 1}, {'buttons': 0}, {'wheel': -1}, {'pan': 1}):
+        s.advance(HOUR_US + 1000000)
+        check_pico_leds(s, None)
+        pointer(s, **report)
+        heartbeat(s)
+        s.advance(34000)
+        check_pico_leds(s, 0)
+        for node in (0, 1):
+            s.expect(node, 'output', 0)
+
+    # A stopped TX queue must not wake A an hour later when the link resumes.
+    s.advance(HOUR_US + 1000000)
+    check_pico_leds(s, None)
+    pointer(s, x=1)
+    s.advance(HOUR_US)
+    pump(s)
+    check_pico_leds(s, None)
+
+
+def scenario_idle_led_identify(s):
+    attach(s)
+    finish_mount_blinks(s)
+    at(s, HOUR_US)
+    check_pico_leds(s, None)
+    # An explicit peer identify request blinks an otherwise dark active Pico.
+    s.do(1, 'packet', 9, '00', True)
+    pump(s)
+    s.expect(0, 'blinks', 5)
+    for remaining, expected in ((4, 1), (3, 0), (2, 1), (1, 0), (0, 0)):
+        s.advance(80000)
+        s.do(0, 'task', BLINK_TASK)
+        s.expect(0, 'blinks', remaining)
+        s.do(0, 'led', 1)
+        check_pico_leds(s, 0 if expected else None)
+    s.expect(0, 'led', 1)
+
+
+def scenario_idle_led_update_progress(s):
+    from test_fw_batch import begin_manual, until, PAGE
+
+    at(s, HOUR_US)
+    check_pico_leds(s, None)
+    begin_manual(s)  # A offers a newer fixture image; B pulls the first page.
+    until(s, lambda: s.get(1, 'fw_address') >= PAGE)
+    s.expect(1, 'pico_led', 1)
+    s.do(0, 'packet', 9, '00', True)  # Progress takes priority over identify.
+    pump(s)
+    s.expect(0, 'uart_queue', 0)
+    s.advance(80000)
+    s.do(1, 'task', BLINK_TASK)
+    s.do(1, 'task', LED_TASK)
+    s.expect(1, 'pico_led', 1)
 
 
 SCENARIOS = {

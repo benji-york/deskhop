@@ -121,6 +121,8 @@ typedef struct {
     uint64_t peer_activity[NUM_SCREENS];   // Physical input originating on the peer Pico
     uint8_t direct_activity_valid;          // Bitmask for direct_activity
     uint8_t peer_activity_valid;            // Bitmask for peer_activity
+    bool led_input_seen;                    // A local input edge occurred, even at time zero
+    uint64_t led_input_local, led_input_peer; // Core 1, both in this Pico's clock
     uint32_t core1_last_loop_pass;       // Timestamp of last core1 loop execution
     uint8_t active_output;               // Currently selected output (0 = A, 1 = B)
     selection_state_t selection;         // Runtime token; short firmware-lock snapshots
@@ -199,7 +201,7 @@ typedef struct {
     /* Feature flags */
     bool mouse_zoom;         // True when "mouse zoom" is enabled
     bool switch_lock;        // True when device is prevented from switching
-    bool onboard_led_state;  // True when LED is ON
+    bool onboard_led_idle;   // Core 1 computes this; firmware lock protects GPIO arbitration.
     bool relative_mouse;     // True when relative mouse mode is used
     bool gaming_mode;        // True when gaming mode is on (relative passthru + lock)
     bool config_mode_active; // True when config mode is active

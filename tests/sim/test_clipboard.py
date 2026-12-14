@@ -78,6 +78,7 @@ def diagnostic_rejection(s, reason):
 def diagnostic_completion(s, size):
     source = prepare(s)
     for node in (0, 1): s.do(node, 'history_clear')
+    physical_tap = s.now
     req = request(s, source, release=True)
     assert reply(s, source, req, b'z' * size)
     advance(s, 11000000 if size == 1024 else 150000)
@@ -88,6 +89,15 @@ def diagnostic_completion(s, size):
     assert target_log == [(phase, 'none') for phase in (
         'offer', 'admitted', 'release', 'payload_ready', 'typing', 'done')], target_log
     assert len(typed_z(s)) == size
+    if size == 1024:
+        # Only the physical F23 tap on A may advertise LED activity. B types
+        # for several seconds. Its generated keystrokes must never reset it.
+        notices = [(e, int.from_bytes(data, 'little')) for e in s.trace
+                   if e['kind'] == 'uart_tx'
+                   for kind, data in [decode_frame(bytes.fromhex(e['data']))]
+                   if kind == 63]
+        assert notices and notices[-1][1] >= 9000000
+        assert all(e['node'] == 0 and e['at'] - age == physical_tap for e, age in notices)
 
 
 def diagnostic_pull_missing(s, target):

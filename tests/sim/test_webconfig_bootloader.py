@@ -244,7 +244,7 @@ def full_queue(s, origin, *, also_local=False):
     s.expect(origin, 'stopped', 0)
     s.advance(100)
     s.do(peer, 'task', RX)
-    # The filler packets are inert type zero. Allow the entire queue plus
+    # The filler packets have an unknown wire type. Allow the entire queue plus
     # scheduling margin to drain through the actual serializer and receiver.
     for _ in range(300):
         s.do(origin, 'task', TX)

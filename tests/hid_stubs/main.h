@@ -79,6 +79,7 @@ void queue_cc_packet(uint8_t *, device_t *);
 void queue_system_packet(uint8_t *, device_t *);
 void queue_packet(uint8_t *, uint8_t, uint8_t);
 void record_local_activity(device_t *, uint8_t);
+void record_led_input(device_t *);
 void publish_local_modifiers(device_t *);
 void restore_leds(device_t *);
 void blink_led(device_t *);

@@ -624,6 +624,7 @@ void process_mouse_report(uint8_t *raw_report, int len, uint8_t itf, hid_interfa
     if (CURRENT_BOARD_IS_ACTIVE_OUTPUT && previous_local != state->local_mouse_buttons)
         sync_mouse_buttons(state);
 
+    record_led_input(state);
     record_local_activity(state, state->active_output);
 
     /* Command-scroll is macOS's built-in accessibility zoom gesture. Observe

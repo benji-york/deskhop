@@ -58,6 +58,7 @@ void tight_loop_contents(void);
 void watchdog_update(void);
 void reset_usb_boot(uint32_t, uint32_t);
 bool queue_try_add(queue_t *, const void *);
+static inline unsigned queue_get_level(queue_t *queue) { return queue->used; }
 bool queue_try_remove(queue_t *, void *);
 bool queue_try_peek(queue_t *, void *);
 void queue_packet(const uint8_t *, enum packet_type_e, int);

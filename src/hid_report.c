@@ -46,22 +46,6 @@ void handle_consumer_control_values(report_val_t *src, report_val_t *dst, hid_in
 }
 
 /* After processing the descriptor, assign the values so we can later use them to interpret reports */
-void handle_system_control_values(report_val_t *src, report_val_t *dst, hid_interface_t *iface) {
-    keyboard_t *keyboard = get_keyboard(iface, src->report_id);
-
-    if (src->offset >= MAX_SYS_BUTTONS) {
-        return;
-    }
-
-    if (src->data_type == VARIABLE) {
-        keyboard->sys_array[src->offset] = src->usage;
-        iface->system.is_variable = true;
-    }
-
-    iface->system.is_array |= (src->data_type == ARRAY);
-}
-
-/* After processing the descriptor, assign the values so we can later use them to interpret reports */
 void handle_keyboard_descriptor_values(report_val_t *src, report_val_t *dst, hid_interface_t *iface) {
     const int LEFT_CTRL = 0xE0;
 

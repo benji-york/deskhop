@@ -13,6 +13,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "tusb.h"
+#include "packet.h"
 
 /*==============================================================================
  *  Constants
@@ -33,7 +34,6 @@
 #define MAX_REPORTS_PER_IFACE       24
 #define REPORT_ID_MAP_SIZE         256
 #define MAX_KEYBOARDS               5
-#define MAX_SYS_BUTTONS             8
 #define PRIMARY_KEYBOARD            0
 /* Bound descriptor work as well as storage. Physical interrupt reports are
  * limited to 64 bytes; retain room for large vendor descriptors without letting
@@ -150,11 +150,9 @@ typedef struct {
     report_val_t modifier;
     nkro_block_t nkro[MAX_NKRO_BLOCKS];
     uint16_t cc_array[MAX_CC_BUTTONS];
-    uint16_t sys_array[MAX_SYS_BUTTONS];
     bool key_array[MAX_KEYS];
 
     uint8_t report_id;
-    uint8_t key_array_idx;
     uint8_t nkro_count;
     uint16_t nkro_bits;   // Sum of nkro[].size, what is_nkro is decided on
 
@@ -172,6 +170,7 @@ typedef struct {
 
 struct hid_interface_t {
     keyboard_t keyboards[MAX_KEYBOARDS];
+    hid_keyboard_report_t physical_keys[MAX_KEYBOARDS]; // Per collection, before hotkey consumption
     uint8_t num_keyboards;
     mouse_t mouse;
     report_t consumer;
@@ -181,6 +180,8 @@ struct hid_interface_t {
     bool uses_report_id;
     bool descriptor_invalid; // Report-protocol input must not use a rejected layout.
     uint8_t mouse_buttons;   // Held buttons owned by this physical interface only.
+    uint8_t consumer_state[CONSUMER_CONTROL_LENGTH];
+    uint8_t system_state;
 };
 
 typedef struct {

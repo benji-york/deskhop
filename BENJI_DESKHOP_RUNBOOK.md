@@ -6,15 +6,37 @@ the coupled Sofle/QMK firmware, how to build and deploy both, and the failure
 modes already diagnosed. It is intentionally more specific than the upstream
 README.
 
-Snapshot: 2026-09-18
+## Firmware baseline: v0.130 (2026-12-14)
 
-## Current issue: recurring L3-V failures on B
+The last recorded deployment is **v0.130 on both Picos**. On 2026-11-22 the
+updater verified both complete 262,144-byte slots against CRC32 `2b0247f9`
+(metadata CRC32 `d8253f2d`, encoded version 230). A's saved settings were
+unchanged. The journal records normal verification, not a second host readback.
+It leaves manual input acceptance pending; it does not establish that the
+hour-long LED check was performed.
+
+The `v0.130` tag reproduces the flashable C firmware, including the
+[one-hour onboard LED timeout](#physical-led-idle-timeout-v0130). The
+original build included uncommitted changes on top of `91836e8`; that commit
+alone is v0.128. The tag excludes the experimental Zig updater changes and
+untracked duplicate files. See [reproduction instructions](#reproducing-v0130)
+for the build flags and exact image hashes.
+
+**Mac A companion, tracked separately:** the installed DeskHop Clipboard
+0.1.0 (build 1) has serial discovery and expects firmware `0.130`. The signed
+app matches the local build bundle. The matching distribution is
+`build/clipboard-app/DeskHop-Clipboard-0.1.0.zip` (SHA-256
+`12fbb41b354d1e380750d4ba1787adf5e8ba8713b078e1957d0389ef36542c19`).
+The firmware archive did not capture the Swift sources. Do not use the
+firmware tag to reinstall this helper: its Swift sources lack serial discovery.
+
+## Unresolved incident: recurring L3-V failures on B (v0.128)
 
 Latest update, 2026-09-19: another paste failure occurred on the original Mac B
 after the successful guarded trial. A remains live, B's peer diagnostics time
 out, and A reports UART framing/break flags. A's complete event ring is saved.
 B's USB tree shows `RP2 Boot` with no DeskHop and its LED is on, confirming ROM
-bootloader mode. Adjacent L3-B enters that mode; the triggering event is not
+bootloader mode. At the time, adjacent L3-B entered that mode; the trigger was not
 logged. Armed failsafes block that shortcut, so guarded tests differ here. See the
 [v0.128 incident record](docs/testing/original-host-failure-v128.md). Do not treat
 the earlier passing trials as closure of this issue.
@@ -64,7 +86,7 @@ remains off in that permission pane. Serial-only UART trials passed 1000 and
 8000 frames in both directions. Denser traffic lost exactly one receive ring
 while both cores stayed live; it did not reproduce the original crash. All six
 trials recovered automatically. See [the UART evidence](docs/testing/uart-bench-v121.md).
-The current deployed image is v0.128 (slot CRC `a2bb9aa6`, metadata CRC
+The image at the time was v0.128 (slot CRC `a2bb9aa6`, metadata CRC
 `aad534c1`). The serial paste bench uses sticky capture and neutral USB reports,
 so no Input Monitoring permission is required. It has found two deterministic
 protocol races: stale pre-lock timestamps falsely expired fresh heartbeats,
@@ -284,7 +306,7 @@ discussion of a Zig CLI helper. Keep that feature on its own branch; integrate
 the published v0.113 baseline there. The later deployment instruction supersedes
 the original development-only scope.
 
-## Current accepted device release: v0.113 confirmed saves and serial config
+## v0.113: confirmed saves and serial config
 
 On the connected Pico's USB serial console, type `config` and Enter. This is a
 separate, local-only command: no A/B parameter, firmware upload or change to
@@ -649,7 +671,7 @@ branches are superseded alternatives, not additional fixes to merge. Seventy
 untracked ` 2` copies match historical `03d85db` blobs exactly and remain
 untouched; they are not unique work and were excluded from validation/publication.
 
-## Latest upgrade: pinned updater succeeded; both Picos verified on v0.106
+## v0.106: pinned updater succeeded; both Picos verified
 
 Benji subsequently authorized integrating the successful no-flash procedure
 into the maintained updater, adding safety regression tests, and retrying the
@@ -1738,8 +1760,53 @@ signal:
 
 DeskHop still caches each host's genuine LED state independently. When indicator
 mode is enabled, it overrides only the physical Caps bit for focus; other LED
-bits retain the active host's request. The onboard LED on the Pico belonging to
-the selected output is steadily on, and the other is off.
+bits retain the active host's request. During ordinary use the selected Pico's
+onboard LED is on and the other Pico's LED is off.
+
+### Physical LED idle timeout (v0.130)
+
+After 60 minutes without input through DeskHop, both onboard LEDs are dark.
+Focus stays on the selected Mac. The next key press or release, trackball
+movement, button change, scroll, pan, or consumer/system control change brings
+back its Pico LED. The Sofle continues to receive the selected host's LED bits
+while the Picos are dark, including the Caps bit that drives the OLED arrow.
+
+Even one count of trackball motion wakes the light. A trackball that sends
+deltas at rest can therefore keep it lit. A stationary report with the same
+buttons and a keyboard repeating its current state leave the timer alone.
+DeskHop treats the physical clipboard
+hotkey as input. Generated clipboard keystrokes, pointer parking, Pong, Jitter,
+host LED requests and USB suspend/resume do not extend the hour.
+
+Each Pico starts a one-hour timer at boot and records physical changes in RAM.
+On the first change after an hour of local quiet it queues a wake notification.
+The ordinary LED refresh runs at 30 Hz. A once-per-second update repairs lost
+notifications when the link has capacity. It carries the age of the original
+input, measured at transmission. The peer never echoes it. USB suspend and
+reconnect leave the clock running. Both Picos need this firmware to share
+activity for blanking. The fixed timeout is `LED_IDLE_TIMEOUT_SEC` in
+`src/include/screensaver_policy.h`.
+
+The last reported keep-awake profile starts Jitter on both outputs after ten
+seconds, including the focused output, with unlimited per-output runtime and a
+1,800-second system cutoff. With that profile, Jitter stops at 30 minutes and
+the focused Pico stays lit until 60 minutes. v0.130 leaves that profile
+and the saved configuration format intact.
+
+Peripheral attachment, identify requests, hotkey acknowledgements and config
+mode keep their visible blinks. After a blink the steady light reflects the
+current focus and idle time. Firmware-copy progress takes priority on the
+receiving Pico. Recovery and bootloader indications belong to the RP2040 ROM.
+
+For a hardware check, select B, leave the
+Sofle on A and the trackball on B untouched for just over an hour, then check
+that both Pico LEDs are dark. Tap a key on A and verify B lights promptly, the
+key reaches B, and B's arrow is still correct. Switch to A, repeat the idle
+interval, and wake A with a small trackball movement on B. The paired simulator
+exercises these paths with a virtual clock. Run
+`python3 tests/sim/run.py --scenario idle_led_paired_wake` for the wake check.
+
+### Keyboard acknowledgement and OLED timing
 
 Hotkey acknowledgements blink the Pico LED and the keyboard LED state together:
 five transitions, 80 ms apart. During the blink, DeskHop sends all three standard
@@ -1850,8 +1917,8 @@ Settings that matter for this installation after a config wipe:
 - Screen positions: B left, A right.
 - `KBD LED as Indicator`: enabled.
 - `Auto-start Jitter on both outputs`: enabled for hands-off keep-awake.
-- `Only If Inactive`: enabled on both outputs.
-- Per-output idle time: 240,000,000 µs (four minutes); maximum time: 0.
+- `Only If Inactive`: disabled on both outputs in the last reported profile.
+- Per-output idle time: 10,000,000 µs (ten seconds) in that profile. Maximum time: 0.
 - System idle timeout: 1,800 seconds in the saved installation configuration;
   the compiled default is 300 seconds and 0 means unlimited keep-awake.
 - Screen count, speed, jump threshold, and edge calibration as appropriate.
@@ -1879,7 +1946,45 @@ and a point below center as the bottom boundary, synchronizes it, and saves it.
 
 ## Building and testing DeskHop
 
-Standard build:
+### Reproducing v0.130
+
+Use a clean checkout of tag `v0.130` with Git history for the mixed-version
+tests. Use a **new build directory**: CMake can cache the wrong compiler, and
+changing the date alone does not force a rebuild. The deployed image includes
+the serial test rig and the Pico SDK's embedded build date of 2026-11-20.
+The normal build omits the rig. A version number alone cannot distinguish them.
+
+These commands rebuild and test without accessing hardware. The original
+build used Arm GNU 14.3.Rel1 and CMake 4.4.2. CMake 4.5.1 also reproduced
+both flashable files with that toolchain.
+
+```sh
+python3.14 tests/run.py fast
+env SOURCE_DATE_EPOCH=1795132800 PATH="/opt/homebrew/opt/arm-gcc-bin@14/bin:$PATH" \
+  cmake -S . -B build/baseline-130 -DCMAKE_BUILD_TYPE=Release \
+  -DDH_CONSOLE=ON -DDH_DEBUG=OFF -DDH_DEBUG_CDC_FLASH=OFF \
+  -DDH_TEST_RIG=ON -DDH_CRASH_RECORD=ON
+env SOURCE_DATE_EPOCH=1795132800 PATH="/opt/homebrew/opt/arm-gcc-bin@14/bin:$PATH" \
+  cmake --build build/baseline-130 --parallel 4
+shasum -a 256 build/baseline-130/deskhop.bin build/baseline-130/deskhop.uf2
+```
+
+Expected SHA-256 values, verified byte for byte against the frozen release
+and the updater's deployment copies:
+
+```text
+bb277324d168c0a240d4d2180b9827750cf843d624deb6b6874c921825e7ecc6  deskhop.bin
+8be563dd3e4967dfd5d2734bef0beeaf6642576a684ba7556658564d8d47e510  deskhop.uf2
+```
+
+Only six bytes differed in the ELF: a compiler-generated temporary object name
+in the symbol string table. That name is not flashed. Compare the BIN and UF2.
+Original evidence on Mac A (local, not needed to rebuild):
+
+- Frozen source, images and validation: `build/releases/deskhop-v0.130-06801wlv/manifest.json`.
+- Deployment checks and candidate copies: `build/updater/runs/20261122T125716Z-93q64gsv/result.json`.
+
+### Standard development build
 
 ```sh
 cd /Users/benji/Documents/ChatGPT/DeskHop

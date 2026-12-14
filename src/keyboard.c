@@ -371,6 +371,23 @@ static bool clipboard_keyboard_snapshot_complete(uint8_t *raw_report, int length
     return true;
 }
 
+/* HID key slots express a set. A device may reorder them or change the
+   reserved byte while reporting exactly the same held keys. */
+static bool physical_keys_changed(const hid_keyboard_report_t *before,
+                                  const hid_keyboard_report_t *after) {
+    if (before->modifier != after->modifier)
+        return true;
+    for (unsigned i = 0; i < KEYS_IN_USB_REPORT; ++i) {
+        uint8_t old_key = before->keycode[i], new_key = after->keycode[i];
+        if (old_key == new_key)
+            continue;
+        if ((old_key && !memchr(after->keycode, old_key, KEYS_IN_USB_REPORT))
+            || (new_key && !memchr(before->keycode, new_key, KEYS_IN_USB_REPORT)))
+            return true;
+    }
+    return false;
+}
+
 void process_keyboard_report(uint8_t *raw_report, int length, uint8_t itf, hid_interface_t *iface) {
     hid_keyboard_report_t new_report = {0};
     hid_keyboard_report_t stored_report;
@@ -391,6 +408,14 @@ void process_keyboard_report(uint8_t *raw_report, int length, uint8_t itf, hid_i
     if (extract_kbd_data(raw_report, length, itf, iface, &new_report) < 0) {
         clipboard_physical_unknown(iface, state);
         return;
+    }
+
+    keyboard_t *source = iface->protocol == HID_PROTOCOL_BOOT
+        ? &iface->keyboards[PRIMARY_KEYBOARD] : get_keyboard(iface, raw_report[0]);
+    hid_keyboard_report_t *previous = &iface->physical_keys[source - iface->keyboards];
+    if (physical_keys_changed(previous, &new_report)) {
+        *previous = new_report;
+        record_led_input(state);
     }
 
     /* Observe physical state before consumed hotkeys replace stored state with
@@ -507,6 +532,10 @@ void process_consumer_report(uint8_t *raw_report, int length, uint8_t itf, hid_i
             new_report[i] = data[i];
     }
 
+    if (memcmp(iface->consumer_state, new_report, sizeof(new_report)) != 0) {
+        memcpy(iface->consumer_state, new_report, sizeof(new_report));
+        record_led_input(state);
+    }
     record_local_activity(state, state->active_output);
     clipboard_remote_input(state);
     send_consumer_control(new_report, state);
@@ -523,6 +552,10 @@ void process_system_report(uint8_t *raw_report, int length, uint8_t itf, hid_int
     uint8_t *report_ptr = (uint8_t *)&new_report;
     device_t *state = &global_state;
 
+    if (iface->system_state != data[0]) {
+        iface->system_state = data[0];
+        record_led_input(state);
+    }
     record_local_activity(state, state->active_output);
     clipboard_remote_input(state);
     send_system_control(report_ptr, state);

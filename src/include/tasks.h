@@ -25,6 +25,8 @@
 void firmware_upgrade_task(device_t *);
 void heartbeat_output_task(device_t *);
 void record_local_activity(device_t *, uint8_t);
+void record_led_input(device_t *);
+bool led_idle_timed_out(const device_t *, uint64_t now);
 void record_remote_activity(device_t *, uint8_t);
 void kick_watchdog_task(device_t *);
 void led_blinking_task(device_t *);

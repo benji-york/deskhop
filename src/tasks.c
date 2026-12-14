@@ -125,6 +125,46 @@ static void sync_activity(device_t *state) {
     queue_try_add(&state->uart_tx_queue, &packet);
 }
 
+/* Only core 1 observes physical input and peer ages. Age zero at boot is
+   the start of the local grace period, never a reason to wake the peer. */
+bool led_idle_timed_out(const device_t *state, uint64_t now) {
+    uint64_t latest = state->led_input_local > state->led_input_peer
+        ? state->led_input_local : state->led_input_peer;
+    return screensaver_system_idle_timed_out(now, latest, LED_IDLE_TIMEOUT_SEC);
+}
+
+static void sync_led_input(device_t *state, uint64_t now) {
+    if (!state->led_input_seen || now < state->led_input_local
+        || screensaver_system_idle_timed_out(now, state->led_input_local, LED_IDLE_TIMEOUT_SEC))
+        return;
+    if (queue_get_level(&state->uart_tx_queue) >= UART_QUEUE_LENGTH / 2)
+        return;  // Give HID and control traffic room. The next heartbeat retries.
+
+    uart_packet_t packet = {.type = UART_TX_LED_TIMESTAMP};
+    /* Copy the timestamp across cores in the queue. TX converts it to an
+       age at dispatch so time spent under backpressure never looks fresh. */
+    memcpy(packet.data, &state->led_input_local, sizeof(state->led_input_local));
+    queue_try_add(&state->uart_tx_queue, &packet);
+}
+
+void record_led_input(device_t *state) {
+    uint64_t now = time_us_64();
+    bool was_quiet = screensaver_system_idle_timed_out(now, state->led_input_local, LED_IDLE_TIMEOUT_SEC);
+    state->led_input_local = now;
+    state->led_input_seen = true;
+    /* Expedite the first edge after a blanking interval. The heartbeat
+       repairs a lost packet and covers a recently restarted sender. */
+    if (was_quiet)
+        sync_led_input(state, now);
+}
+
+void handle_led_activity_msg(uart_packet_t *packet, device_t *state) {
+    uint64_t age_us;
+    memcpy(&age_us, packet->data, sizeof(age_us));
+    if (age_us < LED_IDLE_TIMEOUT_US)
+        activity_merge_age_us(time_us_64(), age_us, &state->led_input_peer);
+}
+
 mouse_report_t *screensaver_pong(device_t *state) {
     static mouse_report_t report = {0};
     static int dx = 20, dy = 25;
@@ -243,14 +283,10 @@ void heartbeat_output_task(device_t *state) {
 
     /* Config-mode timeout and BOOTSEL probing touch flash state. Heartbeats do
        not, and must continue during a pull so a stalled peer can recover. */
-    if (!state->fw.upgrade_in_progress && !state->maintenance_reserved && !state->failsafe.armed && state->config_mode_active) {
-        /* Leave config mode if timeout expired and user didn't click exit */
-        if (time_us_64() > state->config_mode_timer)
-            reboot();
-
-        /* Keep notifying the user we're still in config mode */
-        blink_led(state);
-    }
+    bool config_blink = !state->fw.upgrade_in_progress && !state->maintenance_reserved
+        && !state->failsafe.armed && state->config_mode_active;
+    if (config_blink && time_us_64() > state->config_mode_timer)
+        reboot();
 
 #ifdef DH_DEBUG
     /* Holding the button invokes bootsel firmware upgrade */
@@ -261,6 +297,8 @@ void heartbeat_output_task(device_t *state) {
     uint16_t running_version = state->_running_fw.version;
     uint32_t running_checksum = state->_running_fw.checksum;
     firmware_update_unlock();
+    if (config_blink)
+        blink_led(state);
 
     /* Initial USB-host enumeration can block this core for 500 ms. Let it
      * settle before inviting a peer into its short firmware-response timers.
@@ -276,6 +314,7 @@ void heartbeat_output_task(device_t *state) {
     sync_mouse_buttons(state);
     sync_owned_zoom_assist(state);
     sync_output_selection(state);
+    sync_led_input(state, time_us_64());
 }
 
 

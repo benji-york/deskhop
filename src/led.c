@@ -53,10 +53,17 @@ static uint8_t active_keyboard_leds(device_t *state) {
     return leds;
 }
 
+/* Called under the firmware lock. The updater owns GP25 until it finishes
+ * or abandons the transfer; the normal 30 Hz refresh must leave its pulses alone. */
+static void restore_onboard_led_locked(device_t *state) {
+    if (!state->fw.upgrade_in_progress && !state->reboot_requested && !state->blinks_left)
+        gpio_put(GPIO_LED_PIN, state->active_output == BOARD_ROLE && !state->onboard_led_idle);
+}
+
 void restore_leds(device_t *state) {
-    /* Light up on-board LED if current board is active output */
-    state->onboard_led_state = (state->active_output == BOARD_ROLE);
-    gpio_put(GPIO_LED_PIN, state->onboard_led_state);
+    firmware_update_lock();
+    restore_onboard_led_locked(state);
+    firmware_update_unlock();
 
     /* Light up appropriate keyboard leds (if it's connected locally) */
     if (state->keyboard_connected) {
@@ -73,17 +80,27 @@ uint8_t toggle_led(void) {
 }
 
 void blink_led(device_t *state) {
-    /* Since LEDs might be ON previously, we go OFF, ON, OFF, ON, OFF */
+    /* Both WebHID (core 0) and physical input (core 1) can request a blink. */
+    firmware_update_lock();
     state->blinks_left     = 5;
     state->last_led_change = time_us_32();
+    firmware_update_unlock();
 }
 
 void led_sync_task(device_t *state) {
     if (BOARD_ROLE >= NUM_SCREENS)
         return;
 
-    /* Do not overwrite an intentional acknowledgement blink. */
-    if (state->blinks_left != 0)
+    /* The 64-bit input clocks belong to core 1. Publish just the idle
+     * decision for focus changes and host LED reports arriving on either core. */
+    bool idle = led_idle_timed_out(state, time_us_64());
+    if (!firmware_update_try_lock())
+        return;
+    state->onboard_led_idle = idle;
+    restore_onboard_led_locked(state);
+    bool blinking = state->blinks_left != 0;
+    firmware_update_unlock();
+    if (blinking)
         return;
 
     /* Check if keyboard LEDs need to be updated */
@@ -97,30 +114,24 @@ void led_sync_task(device_t *state) {
 
 void led_blinking_task(device_t *state) {
     const int blink_interval_us = 80000; /* 80 ms off, 80 ms on */
-    static uint8_t leds;
-
-    /* If there is no more blinking to be done, exit immediately */
-    if (state->blinks_left == 0)
+    if (!firmware_update_try_lock())
         return;
-
-    /* We have some blinks left to do, check if they are due, exit if not */
-    if ((time_us_32()) - state->last_led_change < blink_interval_us)
+    /* A user-requested reboot still acknowledges the final hotkey tap. */
+    if (state->fw.upgrade_in_progress)
+        state->blinks_left = 0;
+    uint32_t now = time_us_32();
+    if (!state->blinks_left || now - state->last_led_change < blink_interval_us) {
+        firmware_update_unlock();
         return;
+    }
 
-    /* Toggle the LED state */
-    uint8_t new_led_state = toggle_led();
-
-    /* Also keyboard leds (if it's connected locally) since on-board leds are not visible */
-    leds = new_led_state * 0x07; /* Numlock, capslock, scrollock */
+    uint8_t leds = toggle_led() * 0x07; /* Numlock, capslock, scrollock */
+    bool finished = --state->blinks_left == 0;
+    state->last_led_change = now;
+    firmware_update_unlock();
 
     if (state->keyboard_connected)
         set_keyboard_leds(leds, state);
-
-    /* Decrement the counter and update the last-changed timestamp */
-    state->blinks_left--;
-    state->last_led_change = time_us_32();
-
-    /* Restore LEDs in the last pass */
-    if (state->blinks_left == 0)
+    if (finished)
         restore_leds(state);
 }

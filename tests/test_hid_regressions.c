@@ -9,7 +9,7 @@ extern parser_state_t parser_state;
 
 device_t global_state;
 static unsigned activity_count, consumer_count, system_count, keyboard_count;
-static unsigned mouse_count, receive_count;
+static unsigned mouse_count, receive_count, led_activity_count;
 static uint8_t last_consumer[CONSUMER_CONTROL_LENGTH], last_system;
 static hid_keyboard_report_t last_keyboard;
 static uint8_t host_protocol;
@@ -20,7 +20,7 @@ static void reset(void) {
     global_state.active_output = OUTPUT_A;
     global_state.board_role = OUTPUT_A;
     activity_count = consumer_count = system_count = keyboard_count = 0;
-    mouse_count = receive_count = 0;
+    mouse_count = receive_count = led_activity_count = 0;
     host_protocol = HID_ITF_PROTOCOL_NONE;
     memset(last_consumer, 0, sizeof(last_consumer));
     memset(&last_keyboard, 0, sizeof(last_keyboard));
@@ -30,6 +30,10 @@ void record_local_activity(device_t *state, uint8_t output) {
     assert(state == &global_state);
     assert(output == OUTPUT_A);
     activity_count++;
+}
+void record_led_input(device_t *state) {
+    assert(state == &global_state);
+    led_activity_count++;
 }
 void queue_cc_packet(uint8_t *report, device_t *state) {
     (void)state;
@@ -287,6 +291,8 @@ static void test_consumer_payloads_and_activity(void) {
         process_consumer_report(raw, (int)with_id + 1, 0, &iface);
         assert(memcmp(last_consumer, (uint8_t[]){1, 0, 0, 0}, 4) == 0);
         assert(consumer_count == 5 && activity_count == 5);
+        process_consumer_report(raw, (int)with_id + 1, 0, &iface);
+        assert(consumer_count == 6 && activity_count == 6 && led_activity_count == 5);
     }
 }
 
@@ -309,6 +315,8 @@ static void test_system_payloads_and_activity(void) {
         raw[with_id] = 0x82;
         process_system_report(raw, (int)with_id + 1, 0, &iface);
         assert(system_count == 1 && activity_count == 1 && last_system == 0x82);
+        process_system_report(raw, (int)with_id + 1, 0, &iface);
+        assert(system_count == 2 && activity_count == 2 && led_activity_count == 1);
     }
 }
 

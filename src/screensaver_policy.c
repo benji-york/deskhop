@@ -21,8 +21,10 @@ bool activity_merge_age_seconds(uint64_t now_us, uint32_t age_sec, uint64_t *act
     if (age_sec == ACTIVITY_AGE_UNKNOWN_SEC)
         return false;
 
-    uint64_t age_us = (uint64_t)age_sec * US_PER_SECOND;
+    return activity_merge_age_us(now_us, (uint64_t)age_sec * US_PER_SECOND, activity_us);
+}
 
+bool activity_merge_age_us(uint64_t now_us, uint64_t age_us, uint64_t *activity_us) {
     /* The peer can have been running longer than this Pico. Such an event is
        already older than our boot-time grace period and cannot be represented
        on our local monotonic clock, so retaining the prior value is safest. */

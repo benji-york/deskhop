@@ -24,6 +24,7 @@
 #define START_LENGTH  2
 
 /* Packet Queue Definitions  */
+#define UART_TX_LED_TIMESTAMP 0  // Private queue item; wire types start at 1
 #define UART_QUEUE_LENGTH  256
 #define HID_QUEUE_LENGTH   128
 #define KBD_QUEUE_LENGTH   128

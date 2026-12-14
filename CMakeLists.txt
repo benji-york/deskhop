@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.6)
 ## Version Configuration.
 ## Define e.g. 0.72 as major 0 and minor 72
 set(VERSION_MAJOR 0)
-set(VERSION_MINOR 128)
+set(VERSION_MINOR 130)
 
 ## Release Type Selection
 option(DH_DEBUG "Build a debug version" OFF)
@@ -118,7 +118,7 @@ set_source_files_properties(${SRC_DIR}/clipboard.c ${SRC_DIR}/clipboard_state.c
   ${SRC_DIR}/clipboard_cdc.c ${SRC_DIR}/console.c ${SRC_DIR}/failsafe.c
   ${SRC_DIR}/crash_record.c ${SRC_DIR}/diagnostic_crash.c
   ${SRC_DIR}/test_rig.c
-  ${SRC_DIR}/setup.c
+  ${SRC_DIR}/setup.c ${SRC_DIR}/led.c
   ${SRC_DIR}/history.c ${SRC_DIR}/diagnostic_history.c ${SRC_DIR}/diagnostic_peer_history.c
   ${SRC_DIR}/diagnostic_peer.c ${SRC_DIR}/diagnostic_runtime.c ${SRC_DIR}/peer_observation.c
   ${SRC_DIR}/diagnostic_verify.c ${SRC_DIR}/diagnostic_transport.c
