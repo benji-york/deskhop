@@ -16,7 +16,7 @@
  * Hotkeys to trigger actions via the keyboard.
  * ==================================================== */
 
-hotkey_combo_t hotkeys[] = {
+static const hotkey_combo_t hotkeys[] = {
     /* Main keyboard switching hotkey. F24 is intentionally harmless if a
        malformed report ever escapes to the host. */
     {.modifier       = HOTKEY_MODIFIER,
@@ -94,6 +94,7 @@ hotkey_combo_t hotkeys[] = {
     {.modifier       = KEYBOARD_MODIFIER_RIGHTSHIFT,
      .keys           = {HID_KEY_F12, HID_KEY_D},
      .key_count      = 2,
+     .exact          = true,
      .acknowledge    = true,
      .action_handler = &wipe_config_hotkey_handler},
 
@@ -101,6 +102,7 @@ hotkey_combo_t hotkeys[] = {
     {.modifier       = KEYBOARD_MODIFIER_RIGHTSHIFT,
      .keys           = {HID_KEY_F12, HID_KEY_Y},
      .key_count      = 2,
+     .exact          = true,
      .acknowledge    = true,
      .action_handler = &screen_border_hotkey_handler},
 
@@ -113,15 +115,17 @@ hotkey_combo_t hotkeys[] = {
 
     /* Hold down left shift + right shift + F12 + A ==> firmware upgrade mode for board A (kbd) */
     {.modifier       = KEYBOARD_MODIFIER_RIGHTSHIFT | KEYBOARD_MODIFIER_LEFTSHIFT,
-     .keys           = {HID_KEY_A},
-     .key_count      = 1,
+     .keys           = {HID_KEY_F12, HID_KEY_A},
+     .key_count      = 2,
+     .exact          = true,
      .acknowledge    = true,
      .action_handler = &fw_upgrade_hotkey_handler_A},
 
     /* Hold down left shift + right shift + F12 + B ==> firmware upgrade mode for board B (mouse) */
     {.modifier       = KEYBOARD_MODIFIER_RIGHTSHIFT | KEYBOARD_MODIFIER_LEFTSHIFT,
-     .keys           = {HID_KEY_B},
-     .key_count      = 1,
+     .keys           = {HID_KEY_F12, HID_KEY_B},
+     .key_count      = 2,
+     .exact          = true,
      .acknowledge    = true,
      .action_handler = &fw_upgrade_hotkey_handler_B}};
 
@@ -140,28 +144,30 @@ bool key_in_report(uint8_t key, const hid_keyboard_report_t *report) {
     return false;
 }
 
-/* Check if the current report matches a specific hotkey passed on */
-bool check_specific_hotkey(hotkey_combo_t keypress, const hid_keyboard_report_t *report) {
-    /* We expect all modifiers specified to be detected in the report */
-    if (keypress.modifier != (report->modifier & keypress.modifier))
+/* Subset matching remains intentional for ordinary shortcuts such as F24. */
+static bool hotkey_held(const hotkey_combo_t *combo, const hid_keyboard_report_t *report) {
+    if ((report->modifier & combo->modifier) != combo->modifier)
         return false;
-
-    for (int n = 0; n < keypress.key_count; n++) {
-        if (!key_in_report(keypress.keys[n], report)) {
+    for (int n = 0; n < combo->key_count; n++) {
+        if (!key_in_report(combo->keys[n], report))
             return false;
-        }
     }
-
-    /* Getting here means all of the keys were found. */
     return true;
 }
 
-/* Go through the list of hotkeys, check if any of them match. */
-hotkey_combo_t *check_all_hotkeys(hid_keyboard_report_t *report, device_t *state) {
+static const hotkey_combo_t *match_hotkey(const hid_keyboard_report_t *report) {
     for (int n = 0; n < ARRAY_SIZE(hotkeys); n++) {
-        if (check_specific_hotkey(hotkeys[n], report)) {
-            return &hotkeys[n];
+        const hotkey_combo_t *combo = &hotkeys[n];
+        if (!hotkey_held(combo, report))
+            continue;
+        if (combo->exact) {
+            unsigned count = 0;
+            for (unsigned i = 0; i < KEYS_IN_USB_REPORT; ++i)
+                count += report->keycode[i] != 0;
+            if (report->modifier != combo->modifier || count != combo->key_count)
+                continue;
         }
+        return combo;
     }
 
     return NULL;
@@ -351,21 +357,37 @@ void send_system_control(uint8_t *raw_report, device_t *state) {
  * Parse and interpret the keys pressed on the keyboard
  * ==================================================== */
 
-/* The normal decoder intentionally tolerates truncated NKRO layouts. Such a
- * partial snapshot must never establish actual trigger release for clipboard
- * typing. Multiple keyboard report IDs also cannot share one release owner. */
-static bool clipboard_keyboard_snapshot_complete(uint8_t *raw_report, int length,
-                                                 hid_interface_t *iface) {
+/* The normal decoder tolerates truncated NKRO layouts. A partial snapshot
+ * cannot establish an exact maintenance chord or a clipboard release. */
+static bool keyboard_snapshot_complete(int length, hid_interface_t *iface, keyboard_t *keyboard) {
     if (iface->protocol == HID_PROTOCOL_BOOT)
         return length >= KBD_REPORT_LENGTH;
-    if (iface->num_keyboards > 1)
-        return false;
-    keyboard_t *keyboard = get_keyboard(iface, raw_report[0]);
     if (!keyboard->is_nkro)
         return true;
     unsigned payload_bits = (unsigned)(length - iface->uses_report_id) * 8u;
     for (unsigned i = 0; i < keyboard->nkro_count; ++i) {
         if ((unsigned)keyboard->nkro[i].offset + keyboard->nkro[i].size > payload_bits)
+            return false;
+    }
+    return true;
+}
+
+/* Array decoding preserves empty slots and forwards only the first six.
+ * An exact match must also account for keys beyond those slots. NKRO
+ * decoding packs pressed keys, so an extra one would already be visible. */
+static bool maintenance_keys_visible(const uint8_t *raw, int length,
+                                     const hid_interface_t *iface, const keyboard_t *keyboard) {
+    if (iface->protocol == HID_PROTOCOL_BOOT)
+        return length <= KBD_REPORT_LENGTH + 1;
+    if (keyboard->is_nkro)
+        return keyboard->modifier.size == MODIFIER_BIT_LENGTH;
+    raw += iface->uses_report_id;
+    length -= iface->uses_report_id;
+    if (length > MAX_KEYS)
+        return false;
+    unsigned slots = 0;
+    for (int i = 0; i < length; ++i) {
+        if (keyboard->key_array[i] && ++slots > KEYS_IN_USB_REPORT && raw[i])
             return false;
     }
     return true;
@@ -392,7 +414,6 @@ void process_keyboard_report(uint8_t *raw_report, int length, uint8_t itf, hid_i
     hid_keyboard_report_t new_report = {0};
     hid_keyboard_report_t stored_report;
     device_t *state                  = &global_state;
-    hotkey_combo_t *hotkey           = NULL;
 
     if (itf >= MAX_DEVICES)
         return;
@@ -413,6 +434,14 @@ void process_keyboard_report(uint8_t *raw_report, int length, uint8_t itf, hid_i
     keyboard_t *source = iface->protocol == HID_PROTOCOL_BOOT
         ? &iface->keyboards[PRIMARY_KEYBOARD] : get_keyboard(iface, raw_report[0]);
     hid_keyboard_report_t *previous = &iface->physical_keys[source - iface->keyboards];
+    bool complete = keyboard_snapshot_complete(length, iface, source);
+    const hotkey_combo_t *hotkey = match_hotkey(&new_report);
+    if (hotkey && hotkey->exact
+        && (!complete || !maintenance_keys_visible(raw_report, length, iface, source)))
+        hotkey = NULL;
+    /* Releasing an extra key (e.g. A+B -> B) or repeating a held report
+     * must not manufacture a new maintenance request. Still consume it. */
+    bool trigger = hotkey && (!hotkey->exact || !hotkey_held(hotkey, previous));
     if (physical_keys_changed(previous, &new_report)) {
         *previous = new_report;
         record_led_input(state);
@@ -421,7 +450,8 @@ void process_keyboard_report(uint8_t *raw_report, int length, uint8_t itf, hid_i
     /* Observe physical state before consumed hotkeys replace stored state with
      * all-up. This separate owner proves the initiating F23's actual release. */
     bool clipboard_swallow = false;
-    if (clipboard_keyboard_snapshot_complete(raw_report, length, iface))
+    /* Multiple report IDs cannot share one clipboard release owner. */
+    if (complete && (iface->protocol == HID_PROTOCOL_BOOT || iface->num_keyboards <= 1))
         clipboard_swallow = clipboard_keyboard_raw(iface, &new_report, state);
     else {
         clipboard_keyboard_incomplete(iface, &new_report, state);
@@ -473,13 +503,9 @@ void process_keyboard_report(uint8_t *raw_report, int length, uint8_t itf, hid_i
         return;
     }
 
-    /* Check if any hotkey was pressed */
-    hotkey = check_all_hotkeys(&new_report, state);
-
-    /* ... and take appropriate action */
     if (hotkey != NULL) {
         /* Provide visual feedback we received the action */
-        if (hotkey->acknowledge)
+        if (trigger && hotkey->acknowledge)
             blink_led(state);
 
         /* Consumed chords must never enter a later source snapshot or another
@@ -492,7 +518,8 @@ void process_keyboard_report(uint8_t *raw_report, int length, uint8_t itf, hid_i
         }
 
         /* Execute the corresponding handler */
-        hotkey->action_handler(state, &new_report);
+        if (trigger)
+            hotkey->action_handler(state, &new_report);
 
         /* And pass the key to the output PC if configured to do so. */
         if (!hotkey->pass_to_os)

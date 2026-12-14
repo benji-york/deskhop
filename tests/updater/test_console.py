@@ -109,6 +109,16 @@ def bootloader(role="A"):
             "action=enter_disk_free_usb_rom_after_reply\r\nEND bootloader\r\n").encode()
 
 
+class BootloaderHistoryTests(unittest.TestCase):
+    def test_hotkey_target_is_a_board_not_a_build(self):
+        for target in ('A', 'B'):
+            self.assertEqual(c._parse_event(f'bootloader_hotkey target={target}'),
+                             dict(event='bootloader_hotkey', target=target))
+        for bad in ('target=0.131', 'target=C', 'target=A target=B', 'output=B'):
+            with self.subTest(fields=bad), self.assertRaises(c.ProtocolError):
+                c._parse_event('bootloader_hotkey ' + bad)
+
+
 class ClipboardHistoryTests(unittest.TestCase):
     def test_fixed_metadata_labels_match_firmware(self):
         import re

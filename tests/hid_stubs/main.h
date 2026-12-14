@@ -51,7 +51,7 @@ static inline void config_snapshot(const device_t *state, config_t *snapshot) {
 typedef struct {
     uint8_t modifier, keys[KEYS_IN_USB_REPORT], key_count;
     void (*action_handler)(device_t *, hid_keyboard_report_t *);
-    bool pass_to_os, acknowledge;
+    bool pass_to_os, acknowledge, exact;
 } hotkey_combo_t;
 
 #define BOARD_ROLE (global_state.board_role)

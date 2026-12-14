@@ -25,6 +25,7 @@ typedef enum {
     HISTORY_TRANSFER_TIMING,
     HISTORY_TRANSFER_COUNT,
     HISTORY_CLIPBOARD,
+    HISTORY_BOOTLOADER_HOTKEY,
 } history_type_t;
 
 /* Source observations, not receiver commit or delivery acknowledgements.

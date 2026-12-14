@@ -1480,22 +1480,23 @@ static void cdc_history_event_fields(void) {
     diagnostic_history_record(HISTORY_DESCRIPTOR_REJECTED, 18, 4, 0);
     diagnostic_history_record(HISTORY_PACKET_CHECKSUM_ERROR, 0, 0, 36);
     diagnostic_history_record(HISTORY_UART_DROPPED, 0, 0, 37);
+    diagnostic_history_record(HISTORY_BOOTLOADER_HOTKEY, OUTPUT_B, 0, 0);
     cdc_capture_clear();
     cdc_send("history\n");
-    history_frame(10, 0);
+    history_frame(11, 0);
     static const char *expected[] = {
         "boot build=2.98 output=B", "output_local old=A new=B", "output_peer old=B new=A",
         "usb_mount", "usb_unmount", "hid_mount device=17 instance=3 protocol=2 keyboard=1 mouse=1",
         "hid_unmount device=17 instance=3 protocol=1 keyboard=1 mouse=0",
         "descriptor_rejected device=18 instance=4", "packet_checksum_error packet_type=36",
-        "uart_dropped packet_type=37",
+        "uart_dropped packet_type=37", "bootloader_hotkey target=B",
     };
     for (unsigned i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i) {
         char row[256];
         snprintf(row, sizeof(row), "board=A seq=%u uptime_ms=1000 age_ms=0 event=%s\r\n", i + 1, expected[i]);
         CHECK(strstr(cdc_bytes, row) != NULL);
     }
-    CHECK(occurrences("board=A seq=") == 10 && occurrences("board=B seq=") == 0);
+    CHECK(occurrences("board=A seq=") == 11 && occurrences("board=B seq=") == 0);
 
     /* Keep full-width formatting even though real boot uptime starts small. */
     console_now_us = UINT64_C(18446744073709551000);

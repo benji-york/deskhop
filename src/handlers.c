@@ -12,6 +12,7 @@
 #include "main.h"
 #include "diagnostic_history.h"
 #include "clipboard.h"
+#include "maintenance.h"
 
 /* =================================================== *
  * ============  Hotkey Handler Routines  ============ *
@@ -111,26 +112,27 @@ void screen_border_hotkey_handler(device_t *state, hid_keyboard_report_t *report
 
 /* Routine maintenance uses PICOBOOT only: bit 0 disables the ROM USB disk.
    Physical BOOTSEL still provides the usual UF2 recovery drive. */
-void fw_upgrade_hotkey_handler_A(device_t *state, hid_keyboard_report_t *report) {
+static void bootloader_hotkey(uint8_t target) {
     firmware_update_lock();
-    if (state->maintenance_reserved || state->failsafe.armed) {
-        firmware_update_unlock();
-        return;
+    if (maintenance_bootloader_allowed_locked()) {
+        /* The history row's board identifies the keyboard side. Record intent,
+         * not a claim that a queued request reached the other Pico. */
+        diagnostic_history_record(HISTORY_BOOTLOADER_HOTKEY, target, 0, 0);
+        if (target == BOARD_ROLE)
+            reset_usb_boot(1 << PICO_DEFAULT_LED_PIN, 1);
+        else
+            send_value(ENABLE, FIRMWARE_UPGRADE_MSG);
     }
-    reset_usb_boot(1 << PICO_DEFAULT_LED_PIN, 1);
     firmware_update_unlock();
-};
+}
 
-/* This key combo puts board B in firmware upgrade mode */
+void fw_upgrade_hotkey_handler_A(device_t *state, hid_keyboard_report_t *report) {
+    bootloader_hotkey(OUTPUT_A);
+}
+
 void fw_upgrade_hotkey_handler_B(device_t *state, hid_keyboard_report_t *report) {
-    firmware_update_lock();
-    if (state->maintenance_reserved || state->failsafe.armed) {
-        firmware_update_unlock();
-        return;
-    }
-    send_value(ENABLE, FIRMWARE_UPGRADE_MSG);
-    firmware_update_unlock();
-};
+    bootloader_hotkey(OUTPUT_B);
+}
 
 /* This key combo prevents mouse from switching outputs */
 void switchlock_hotkey_handler(device_t *state, hid_keyboard_report_t *report) {
@@ -438,12 +440,14 @@ void handle_output_select_sync_msg(uart_packet_t *packet, device_t *state) {
 
 /* Apply the same disk-free maintenance mode to the peer request. */
 void handle_fw_upgrade_msg(uart_packet_t *packet, device_t *state) {
-    firmware_update_lock();
-    if (state->maintenance_reserved || state->failsafe.armed) {
-        firmware_update_unlock();
+    /* Only the canonical Web Config (zero) and keyboard (ENABLE) forms. */
+    if (packet->data[0] > ENABLE)
         return;
-    }
-    reset_usb_boot(1 << PICO_DEFAULT_LED_PIN, 1);
+    for (unsigned i = 1; i < PACKET_DATA_LENGTH; ++i)
+        if (packet->data[i]) return;
+    firmware_update_lock();
+    if (maintenance_bootloader_allowed_locked())
+        reset_usb_boot(1 << PICO_DEFAULT_LED_PIN, 1);
     firmware_update_unlock();
 }
 

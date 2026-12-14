@@ -411,6 +411,9 @@ static void append_history_row(const peer_history_snapshot_t *snapshot, unsigned
         appendf("boot build=%u.%u output=%c", (unsigned)(event.value >> 16),
                 (unsigned)(event.value & 0xffff), output_name(event.a));
         break;
+    case HISTORY_BOOTLOADER_HOTKEY:
+        appendf("bootloader_hotkey target=%c", output_name(event.a));
+        break;
     case HISTORY_OUTPUT_LOCAL:
     case HISTORY_OUTPUT_PEER:
         appendf("%s old=%c new=%c", event.type == HISTORY_OUTPUT_LOCAL

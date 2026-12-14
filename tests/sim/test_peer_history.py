@@ -2,7 +2,7 @@
 import struct
 import zlib
 
-from fixtures import attach, keyboard, mouse
+from fixtures import KEYBOARD, attach, keyboard, mouse
 from test_transport import frame, decode_frame, out_mouse
 from test_peer_status import request as status_request, result as status_result
 
@@ -94,6 +94,31 @@ def pacing(s):
     for node in (0, 1):
         s.check('diagnostic_pacing', node, 1000)
         s.expect(node, 'stopped', 0)
+
+
+def scenario_bootloader_hotkey_history(s):
+    attach(s)
+    # A keyboard on B must still target physical A. Lose the command so both
+    # boards can inspect the request history; a request is not an ACK.
+    s.do(1, 'mount', 2, 0, 1, KEYBOARD.hex())
+    s.advance(5000)
+    s.do(1, 'history_clear')
+    s.do(1, 'fault', {'drop_types': [4], 'drop_type_count': 1})
+    for report in (keyboard(0x22, 4), keyboard(), keyboard(0x22, 0x45, 4),
+                   keyboard(0x22, 4, 0x45), keyboard()):
+        s.do(1, 'report', 2, 0, report)
+        s.advance(5000)
+    for node in (0, 1):
+        s.expect(node, 'stopped', 0)
+    assert sum(e['kind'] == 'uart_tx' and decode_frame(bytes.fromhex(e['data']))[0] == 4
+               for e in s.trace) == 1
+    request(s, 0, 7003, 4)
+    s.advance(250000)
+    result(s, 0, 7003)
+    targets = [s.get(0, 'history_event_a', i) for i in range(s.get(0, 'history_count'))
+               if s.get(0, 'history_event_type', i) == 20]
+    assert targets == [0], targets
+    release(s, 0)
 
 
 def scenario_peer_history_roundtrip(s):
@@ -285,6 +310,7 @@ def scenario_peer_history_malformed(s):
 
 
 SCENARIOS = {
+    'bootloader_hotkey_history': scenario_bootloader_hotkey_history,
     'peer_history_roundtrip': scenario_peer_history_roundtrip,
     'peer_history_borrowed': scenario_peer_history_borrowed,
     'peer_history_stale': scenario_peer_history_stale,

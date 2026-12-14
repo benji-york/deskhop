@@ -36,6 +36,10 @@ typedef struct {
     maintenance_outcome_t outcome;
 } maintenance_result_t;
 
+/* Either core, under the updater lock: keyboard and forwarded ROM requests
+ * cannot borrow an active serial maintenance reservation. */
+bool maintenance_bootloader_allowed_locked(void);
+
 /* Core 0 only, except receive(). Targets are physical board roles, A=0/B=1.
  * Initialization occurs before core 1 starts. No callback enters ROM directly. */
 void maintenance_init(uint8_t role, uint64_t boot_session);

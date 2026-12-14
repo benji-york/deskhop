@@ -256,6 +256,11 @@ _Config_:
 - ~~```Left Shift```~~ ```Left Ctrl + Right Shift + C + O``` - enter config mode
 - ```Right Shift + F12 + D``` - remove flash config
 - ```Right Shift + F12 + Y``` - save screen switch offset
+- `Left Shift + Right Shift + F12 + A` or `B` - enter disk-free PICOBOOT on that physical Pico
+
+Starting in v0.131 all four F12 shortcuts require exactly the listed keys and
+modifiers. Releasing an extra key or repeating a held report does not count as
+a new press. The bootloader shortcuts are unavailable during firmware updates.
 
 _Usage_:
 
@@ -278,7 +283,8 @@ host-visible keys, and then lets both boards reboot through their watchdogs.
 The command is ignored while a board is updating firmware so a partial image is
 never booted.
 
-Note: some keyboards don't send both shifts at the same time properly, that's why the shortcut was changed - to work for everyone. Apologies for the confusion.
+If your keyboard cannot send both Shifts together, use the serial
+`bootloader A` or `bootloader B` command instead.
 
 ### Switch cursor height calibration
 

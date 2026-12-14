@@ -12,11 +12,11 @@
 #include "config_packet.h"
 
 /* The RP2040's scratch Y has 2 KiB below the unchanged core-0 stack. Put
- * this cold, immutable configuration table there in bench builds, leaving
+ * this cold, immutable configuration table there in both builds, leaving
  * the UART DMA buffers and both stack sizes unchanged. SDK startup copies
  * .scratch_y from flash before either core uses the table. */
 const field_map_t api_field_map[]
-#if defined(PICO_RP2040) && defined(DH_TEST_RIG) && DH_TEST_RIG
+#if defined(PICO_RP2040)
     __attribute__((section(".scratch_y.api_field_map")))
 #endif
     = {
@@ -80,7 +80,7 @@ const field_map_t api_field_map[]
     { 82, true,  UINT8,  1, offsetof(device_t, relative_mouse) },
 };
 
-#if defined(PICO_RP2040) && defined(DH_TEST_RIG) && DH_TEST_RIG
+#if defined(PICO_RP2040)
 _Static_assert(sizeof(api_field_map) <= 1024, "cold configuration table scratch budget");
 #endif
 

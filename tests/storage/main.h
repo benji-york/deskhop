@@ -61,6 +61,16 @@ bool queue_try_add(queue_t *, const void *);
 static inline unsigned queue_get_level(queue_t *queue) { return queue->used; }
 bool queue_try_remove(queue_t *, void *);
 bool queue_try_peek(queue_t *, void *);
+/* Only the production maintenance guard is reachable here. The paired
+ * simulator exercises the serial queues, DMA and UART drain path. */
+void queue_init(queue_t *, unsigned, unsigned);
+void queue_free(queue_t *);
+bool queue_is_empty(queue_t *);
+bool dma_channel_is_busy(unsigned);
+#define SERIAL_UART 0
+#define UART_UARTFR_BUSY_BITS 0x08u
+struct storage_uart { uint32_t fr; };
+struct storage_uart *uart_get_hw(unsigned);
 void queue_packet(const uint8_t *, enum packet_type_e, int);
 void queue_packet_blocking(const uint8_t *, enum packet_type_e, int);
 bool queue_packet_try(const uint8_t *, enum packet_type_e, int);

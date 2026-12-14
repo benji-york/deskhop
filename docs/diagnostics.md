@@ -143,6 +143,12 @@ Additional events and counters follow troubleshooting needs discovered during
 these sessions. Histories are volatile across reboot. No peer/history/verification
 commands are advertised before their implementation exists.
 
+Starting in v0.131, `board=A ... event=bootloader_hotkey target=B` means A
+accepted a keyboard request for B's disk-free bootloader. It does not confirm
+transmission, peer acceptance or ROM entry. The source board records the
+target letter, not the pressed keys. A local request resets that same board,
+so its event cannot be recovered from the RAM ring after the reset.
+
 ## Serial maintenance (v0.104 deployed, physical command acceptance pending)
 
 The `codex/serial-bootloader` branch implements these exact, case-sensitive

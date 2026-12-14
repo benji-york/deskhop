@@ -84,6 +84,117 @@ def scenario_maintenance_b_picoboot_only(s):
     maintenance_boot(s, 1)
 
 
+def scenario_maintenance_near_misses(s):
+    attach(s)
+    for letter in (0x04, 0x05):
+        # Both Shifts can overlap while typing. Neither that report nor
+        # releasing an extra key from an ambiguous chord is a boot request.
+        for mods, keys in ((0x22, (letter,)), (0x20, (0x45, letter)),
+                           (0x02, (0x45, letter)), (0x23, (0x45, letter)),
+                           (0x22, (0x45, letter, 0x06)),
+                           (0x22, (0x45, letter, 0x07)),  # D must not wipe
+                           (0x22, (0x45, letter, 0x1c)),  # Y must not save
+                           (0x22, (0x45, letter, letter)),
+                           (0x22, (0x45, 0x04, 0x05))):
+            key(s, mods, *keys)
+            pump(s)
+            for node in (0, 1):
+                s.expect(node, 'stopped', 0)
+                s.check('event_count', node, 'erase', 0)
+                s.check('event_count', node, 'program', 0)
+            if keys == (letter,):
+                s.expect_report(0, KEYBOARD_ID, keyboard(mods, letter))
+            if keys == (0x45, 0x04, 0x05):
+                key(s, 0x22, 0x45, letter)
+            key(s)
+            pump(s)
+            for node in (0, 1):
+                s.expect(node, 'stopped', 0)
+    assert not any(e['kind'] == 'uart_tx' and decode_frame(bytes.fromhex(e['data']))[0] == 4
+                   for e in s.trace)
+    # A fresh deliberate press works in either key order, with unused slots.
+    key(s, 0x22, 0, 0x05, 0, 0x45)
+    pump(s)
+    s.check('reset_count', 1, 1, 1, 1)
+
+
+def scenario_maintenance_extra_array_slot(s):
+    attach(s)
+    # A seven-slot array (ID 1) can hide a pressed key beyond the six
+    # forwarded slots. Releasing that key isn't a fresh boot request.
+    descriptor = KEYBOARD[:6] + bytes([0x85, 1]) + KEYBOARD[6:].replace(
+        bytes.fromhex('95 06 81 00'), bytes.fromhex('95 07 81 00'))
+    s.do(0, 'mount', 2, 0, 1, descriptor.hex())
+    for tail in ('07', '00'):
+        s.do(0, 'report', 2, 0, '012200450400000000' + tail)
+        pump(s)
+        s.expect(0, 'stopped', 0)
+        s.check('event_count', 0, 'erase', 0)
+    s.do(0, 'report', 2, 0, '01' + '00' * 9)
+    s.do(0, 'report', 2, 0, '01220045040000000000')
+    s.check('reset_count', 0, 1, 1, 1)
+
+
+def scenario_maintenance_update_guards(s):
+    attach(s)
+    for guard in (1, 2, 3):  # Receiving firmware, dirty image, reboot pending.
+        for blocked in (0, 1):
+            s.do(blocked, 'verify_update_state', guard)
+            if blocked == 0:
+                key(s, 0x22, 0x45, 0x04)
+                key(s)
+            key(s, 0x22, 0x45, 0x05)
+            key(s)
+            pump(s)
+            for node in (0, 1):
+                s.expect(node, 'stopped', 0)
+            s.do(blocked, 'verify_update_state', 0)
+    # A sender that starts updating between enqueue and dispatch must drop
+    # the request even if the receiver is otherwise idle.
+    key(s, 0x22, 0x45, 0x05)
+    key(s)
+    s.do(0, 'verify_update_state', 1)
+    pump(s)
+    s.do(0, 'verify_update_state', 0)
+    pump(s)
+    s.expect(1, 'stopped', 0)
+    requests = [e for e in s.trace if e['kind'] == 'uart_tx'
+                and decode_frame(bytes.fromhex(e['data']))[0] == 4]
+    assert len(requests) == 3  # Only the three receiver-side refusals.
+
+
+def scenario_maintenance_source_lease(s):
+    attach(s)
+    s.do(0, 'raw', frame(24, bytes(8)))  # Peer requests a firmware word.
+    s.do(0, 'task', RX_TASK)
+    s.expect(0, 'maintenance_source_seen', 1)
+    for letter in (0x04, 0x05):
+        key(s, 0x22, 0x45, letter)
+        key(s)
+        pump(s)
+    for node in (0, 1):
+        s.expect(node, 'stopped', 0)
+    s.advance(3000000)
+    key(s, 0x22, 0x45, 0x04)
+    s.check('reset_count', 0, 1, 1, 1)
+
+
+def scenario_maintenance_config_chords(s):
+    attach(s)
+    # Exact calibration and wipe still work, once per press. All flash
+    # operations here are confined to the simulator's two in-memory images.
+    s.do(0, 'set', 'y', 0, 1000)
+    for letter, top, erases in ((0x1c, 1000, 1), (0x07, 0, 2)):
+        key(s, 0x20, 0x45, letter)
+        key(s, 0x20, letter, 0x45)
+        key(s)
+        pump(s)
+        for node in (0, 1):
+            s.expect(node, 'border_top', top, index=0)
+            s.check('event_count', node, 'erase', erases)
+            s.expect(node, 'stopped', 0)
+
+
 def scenario_reboot_three_completed_taps(s):
     attach(s)
     # Put a genuine held modifier on each host, then focus the second host.

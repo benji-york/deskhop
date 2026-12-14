@@ -588,6 +588,7 @@ def _parse_event(text):
     if name in ("transfer_source", "transfer_timing", "transfer_count"):
         return _parse_transfer_event(name, rest)
     schemas = {"boot": ("build", "output"), "output_local": ("old", "new"), "output_peer": ("old", "new"),
+               "bootloader_hotkey": ("target",),
                "usb_mount": (), "usb_unmount": (),
                "hid_mount": ("device", "instance", "protocol", "keyboard", "mouse"),
                "hid_unmount": ("device", "instance", "protocol", "keyboard", "mouse"),
@@ -601,7 +602,7 @@ def _parse_event(text):
         return {"event": name}
     values = ordered_fields(rest, schemas[name])
     for key, value in values.items():
-        if key in ("output", "old", "new", "peer"):
+        if key in ("output", "old", "new", "peer") or name == "bootloader_hotkey":
             require(value in ("A", "B"), "invalid event role")
         elif key == "build":
             version(value)

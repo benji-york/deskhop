@@ -158,6 +158,12 @@ def scenario_bootloader_config_guard(s):
 
 def scenario_bootloader_malformed(s):
     for origin in (0, 1):
+        # Valid outer CRC, but neither the Web Config nor keyboard payload.
+        for payload in (bytes([2]), bytes([1, 1]), bytes(7) + bytes([1])):
+            s.do(origin, 'raw', wire_frame(BOOTLOADER, payload))
+            s.do(origin, 'task', RX)
+            s.advance(250)
+            no_effect(s)
         s.do(origin, 'set', 'config_mode', 0, 1)
         for raw in browser_reports():
             data = bytes.fromhex(raw)

@@ -8,7 +8,7 @@ README.
 
 ## Firmware baseline: v0.130 (2026-12-14)
 
-The last recorded deployment is **v0.130 on both Picos**. On 2026-11-22 the
+The baseline preceding v0.131 was **v0.130 on both Picos**. On 2026-11-22 the
 updater verified both complete 262,144-byte slots against CRC32 `2b0247f9`
 (metadata CRC32 `d8253f2d`, encoded version 230). A's saved settings were
 unchanged. The journal records normal verification, not a second host readback.
@@ -23,12 +23,49 @@ untracked duplicate files. See [reproduction instructions](#reproducing-v0130)
 for the build flags and exact image hashes.
 
 **Mac A companion, tracked separately:** the installed DeskHop Clipboard
-0.1.0 (build 1) has serial discovery and expects firmware `0.130`. The signed
+0.1.0 (build 1) has serial discovery and now expects firmware `0.131`. The signed
 app matches the local build bundle. The matching distribution is
 `build/clipboard-app/DeskHop-Clipboard-0.1.0.zip` (SHA-256
 `12fbb41b354d1e380750d4ba1787adf5e8ba8713b078e1957d0389ef36542c19`).
 The firmware archive did not capture the Swift sources. Do not use the
 firmware tag to reinstall this helper: its Swift sources lack serial discovery.
+
+## v0.131 deployment: guarded maintenance shortcuts
+
+On 2026-12-14, A was flashed over serial-initiated PICOBOOT and B updated
+automatically. Both full-slot CRC32 scans matched `fac9ff96`, both boards'
+cores advanced, and A's saved settings were byte-for-byte unchanged.
+The updater took 24 seconds. Journal:
+`build/updater/runs/20261214T184222Z-x2wnmr04/result.json`.
+Afterward Benji repeated the both-Shifts + B test and reported normal
+operation. A and B both answered on v0.131 with the same boot sessions as
+immediately after the flash. Neither Pico entered the bootloader.
+
+Through v0.130, one keyboard report containing both Shifts and A or B could
+enter the bootloader without F12, even with other keys held. Overlapping the
+two Shift keys while typing a capital letter was enough. This is reproducible
+in simulation, not a diagnosis of the v0.128 incident.
+
+On this Sofle, the right-click key doubles as Left Shift and Enter as Right
+Shift. With QMK's `HOLD_ON_OTHER_KEY_PRESS`, another key can turn a pending
+tap into a hold before the 120 ms tapping term expires. Overlapping both
+keys with A or B can therefore send the old trigger even on the base layer.
+Neither a right-click alone nor a single Shift plus a letter is enough.
+Replaying both Shift press orders for A and B in the paired simulator sent
+the target to PICOBOOT on v0.130 and delivered the letter to the host on
+v0.131. The deliberate Layer 3 shortcut worked on both versions.
+
+During the v0.130 hardware B test, the trackball froze and A lost contact
+with B without restarting. Both capital Bs appeared in the editor. This is
+consistent with releasing either Shift before B: in simulation the old
+firmware sends the boot request, then forwards Shift+B on that release.
+The letter alone is not a reliable test; check the trackball and peer status.
+
+The Sofle gesture stays **Layer 3 + either physical Shift + A or B**. The
+keymap already sends both Shifts, F12 and the chosen letter. The new firmware
+requires that exact report on a fresh press. It checks for an update or other
+maintenance in progress before accepting a request, again before forwarding
+it, and on the receiving Pico. If refused, release and retry when idle.
 
 ## Unresolved incident: recurring L3-V failures on B (v0.128)
 
@@ -1479,8 +1516,8 @@ The working arrangement is keyboard/Sofle on board A and trackball on board B.
 There is one keyboard-marked input port and one mouse-marked input port; A and B
 name the two output/Pico roles, not two keyboard sockets. The firmware currently
 has `ENFORCE_PORTS=0`, so it can parse HID devices on either side, including the
-Sofle's composite keyboard-and-mouse interfaces, but the bootloader shortcuts
-and this runbook assume the physical arrangement above.
+Sofle's composite keyboard-and-mouse interfaces. From v0.131 the bootloader
+letters identify physical Picos even if the keyboard is connected to B.
 
 The monitors are logically arranged B on the left and A on the right. Moving off
 B's right edge should select A; moving off A's left edge should select B.
@@ -1492,7 +1529,7 @@ into separate A and B images. The same DeskHop UF2 is used for both Picos.
 
 ### Native DeskHop hotkeys
 
-These are the chords recognized by the current DeskHop firmware. Except for slow
+These are the chords recognized by the v0.131 firmware. Except for slow
 mouse, recognized chords are consumed and should not reach the computer.
 
 | Keyboard input | Action | Notes |
@@ -1510,13 +1547,14 @@ mouse, recognized chords are consumed and should not reach the computer.
 | Right Shift + F12 + D | Erase saved configuration | Destructive; the Sofle mapping adds triple-tap protection. |
 | Right Shift + F12 + Y | Save vertical edge calibration | Use at the top/bottom alignment point described below. |
 | Left Control + Right Shift + C + O | Enter/exit configuration mode | Reboots the local/keyboard-side Pico. |
-| Left Shift + Right Shift + A | Put board A in the ROM UF2 bootloader | Actual DeskHop matcher; F12 is not required. |
-| Left Shift + Right Shift + B | Put board B in the ROM UF2 bootloader | Actual DeskHop matcher; F12 is not required. |
+| Left Shift + Right Shift + F12 + A | Enter disk-free PICOBOOT on A | Physical board, independent of focus. |
+| Left Shift + Right Shift + F12 + B | Enter disk-free PICOBOOT on B | Physical board, independent of focus. |
 | exact Left Control + Right Shift + Q, three taps | Reboot both Picos | Three complete press/release taps from one keyboard within one second. |
 
-Ordinary DeskHop hotkey matching requires the listed keys and modifiers but can
-also match a report containing extras. The coordinated reboot recognizer is the
-exception: it requires exactly Left Control, Right Shift, and Q.
+Ordinary shortcuts such as F24 tolerate extra keys. All four F12 maintenance
+shortcuts (A, B, D, Y) require exactly the listed keys and modifiers. A held
+report or releasing an extra key cannot trigger them. The coordinated reboot
+also requires exactly Left Control, Right Shift, and Q.
 
 ### Sofle Layer 3 mappings
 
@@ -1545,9 +1583,7 @@ Important distinctions:
   A/B. Plain Layer 3 A/B are consumed without emitting the boot chord;
   one-shot/weak Shift alone does not arm it.
 - Shift+A/B boot the DeskHop Picos, not the two Sofle halves.
-- QMK includes F12 in the A/B report even though the current DeskHop
-  implementation only requires both Shifts plus A/B. The extra key is harmless
-  because the ordinary matcher permits extras.
+- QMK supplies F12 automatically. Do not press a separate F12 key on the Sofle.
 - D is guarded in QMK: three uninterrupted taps, each no more than one second
   after the previous one. Another key cancels it, and the first two taps send
   nothing to DeskHop.
@@ -2077,9 +2113,11 @@ Physical BOOTSEL, automatic invalid-image recovery, and the Layer 3 C
 configuration drive still expose mass storage. They remain recovery/configuration
 facilities, not the routine flashing path on this Mac after the storage panic.
 
-Layer 3 Shift+A/B uses the canonical keyboard-on-A topology: A enters the local Pico's
-bootloader, while B asks the peer over UART. If the topology or UART is broken,
-use the Pico BOOTSEL button while reconnecting that board.
+With the keyboard on A, Layer 3 Shift+A enters the local Pico's bootloader,
+while Shift+B asks the peer over UART. The initiating Pico's volatile history
+records `event=bootloader_hotkey target=B` for a B request. The event records
+intent, not delivery. It does not survive a local reset. If the topology or
+UART is broken, use the Pico BOOTSEL button while reconnecting that board.
 
 ### How automatic propagation works
 

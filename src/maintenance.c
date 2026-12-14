@@ -37,13 +37,18 @@ static maintenance_start_t safety_locked(uint64_t now_us) {
     if (global_state.fw.upgrade_in_progress || global_state.fw.image_dirty
         || global_state.batch.tx.active
         || (global_state.maintenance_source_seen
-            && !expired(now_us, global_state.maintenance_source_last_us,
-                        MAINTENANCE_SOURCE_LEASE_US)))
+            && (now_us < global_state.maintenance_source_last_us
+                || !expired(now_us, global_state.maintenance_source_last_us,
+                            MAINTENANCE_SOURCE_LEASE_US))))
         return MAINTENANCE_UPDATE_ACTIVE;
     if (global_state.failsafe.armed || global_state.config_bootloader_peer_pending
         || global_state.config_bootloader_local_pending)
         return MAINTENANCE_BUSY;
     return MAINTENANCE_STARTED;
+}
+
+bool maintenance_bootloader_allowed_locked(void) {
+    return !global_state.maintenance_reserved && safety_locked(time_us_64()) == MAINTENANCE_STARTED;
 }
 
 static void update_reservation_locked(void) {
@@ -260,6 +265,14 @@ static bool service_server(uint64_t now_us) {
 }
 
 bool maintenance_packet_allowed(uint8_t type, const uint8_t payload[8], uint64_t now_us) {
+    /* A keyboard request may have waited behind other traffic. Web Config
+     * sends an empty payload and has its own pending flags and drain fence. */
+    if (type == FIRMWARE_UPGRADE_MSG && payload && payload[0] == ENABLE) {
+        firmware_update_lock();
+        bool allowed = maintenance_bootloader_allowed_locked();
+        firmware_update_unlock();
+        return allowed;
+    }
     if (type != MAINTENANCE_BOOTLOADER_REQUEST_MSG && type != MAINTENANCE_BOOTLOADER_ACK_MSG)
         return true;
     if (!initialized || !payload)
