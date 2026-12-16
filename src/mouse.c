@@ -676,8 +676,11 @@ static void route_mouse_values(device_t *state, mouse_values_t values, uint8_t p
         state->zoom_activation_pending[state->active_output] = true;
 
     bool position_changed = values.move_x != 0 || values.move_y != 0;
-    if (CURRENT_BOARD_IS_ACTIVE_OUTPUT)
-        pointer_return_input(state, values.move_x, previous_buttons);
+    if (CURRENT_BOARD_IS_ACTIVE_OUTPUT) {
+        /* A scroll with incidental rightward motion is not an edge push. */
+        bool scrolling_right = values.move_x > 0 && (values.wheel || values.pan);
+        pointer_return_input(state, scrolling_right ? 0 : values.move_x, previous_buttons);
+    }
 
     /* Calculate and update mouse pointer movement. */
     enum screen_pos_e switch_direction = update_mouse_position(state, &values);

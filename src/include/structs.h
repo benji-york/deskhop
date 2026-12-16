@@ -114,6 +114,7 @@ typedef struct {
     bool route_here, peer_routes;  // Core 1, negotiated via mouse button sync
     bool enabled;                  // Core 0, scoped to a live helper connection
     bool active, held, keep_awake; // Core 1 publishes to core 0
+    bool edge_only;                // Only rightward motion since this query
     uint32_t excursion, query;
     uint64_t query_after, reply_deadline, position_until;
     uint16_t x, y;                 // x == 0 means no answer

@@ -116,8 +116,14 @@ static bool dispatch(uint64_t now) {
         if (r->active && r->excursion == excursion && r->query == query
             && now < r->reply_deadline) {
             r->query = 0;
-            r->x = x;
-            r->y = y;
+            if (!r->edge_only || x == MAX_SCREEN_COORD) {
+                r->x = x;
+                r->y = y;
+                /* The query is spent. Allow one poll period for a physical
+                   push even if this edge reply arrived near the deadline. */
+                if (r->edge_only)
+                    r->reply_deadline = now + _MS(30);
+            }
         }
         firmware_update_unlock();
         return true;
@@ -148,6 +154,7 @@ static void poll_pointer(uint64_t now) {
         flags = (r->keep_awake ? 1 : 0) | (r->held ? 2 : 0);
         ++channel.query;
         r->query = r->held ? 0 : channel.query;
+        r->edge_only = false;
         r->reply_deadline = now + _MS(30);
     }
     firmware_update_unlock();

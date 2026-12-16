@@ -25,10 +25,21 @@ void pointer_return_input(device_t *state, int32_t dx, uint8_t previous_buttons)
 
     bool can_take_over = p->active && !previous_buttons && !state->gaming_mode
         && !state->relative_mouse && !zoom_assist_is_active(state);
+    bool pushing_right = can_take_over && dx > 0 && !state->switch_lock
+        && !combined_mouse_buttons(state);
     firmware_update_lock();
-    /* A trackpad may have returned and then moved again while the trackball
-       was idle. Keep refreshing the seed until real DeskHop input takes over. */
-    if (can_take_over && p->enabled && time_us_64() < p->position_until) {
+    /* When macOS clamps X at the right edge, the trackball can still report
+       motion faster than a serial round trip or the 5 ms position task.
+       Consume a fresh edge observation on the next physical push. Normal
+       integration still applies the jump threshold and output guards. */
+    if (pushing_right && p->enabled && p->x == MAX_SCREEN_COORD
+        && time_us_64() < p->reply_deadline) {
+        state->pointer_x = MAX_SCREEN_COORD;
+        state->pointer_y = p->y;
+        p->active = false;
+    } else if (can_take_over && p->enabled && time_us_64() < p->position_until) {
+        /* The trackpad may have moved again while the trackball was idle.
+           Use the latest stable position sampled by the return task. */
         p->active = false;
     } else if (!p->active && p->enabled) {
         p->active = true;
@@ -38,11 +49,14 @@ void pointer_return_input(device_t *state, int32_t dx, uint8_t previous_buttons)
         /* Let the final absolute report reach WindowServer before sampling. */
         p->query_after = time_us_64() + _MS(60);
     }
-    /* Invalidate even a reply that arrived between two input reports. Never
-       relocate the next click using a sample taken before that movement. */
+    /* Only an exact right edge survives intervening rightward reports.
+       A reversal, click or scroll discards it like any other stale answer. */
     p->held = combined_mouse_buttons(state) != 0;
     p->position_until = 0;
-    p->query = 0;
+    if (pushing_right && p->active)
+        p->edge_only = true;
+    else
+        p->query = 0;
     p->x = 0;
     firmware_update_unlock();
 }
@@ -66,20 +80,24 @@ void pointer_return_task(device_t *state) {
     bool moved = false;
     bool can_resume = p->active && CURRENT_BOARD_IS_ACTIVE_OUTPUT
         && !combined_mouse_buttons(state) && !state->gaming_mode
-        && !state->relative_mouse && !zoom_assist_is_active(state)
-        && queue_is_empty(&state->mouse_queue);
+        && !state->relative_mouse && !zoom_assist_is_active(state);
+    bool drained = can_resume && queue_is_empty(&state->mouse_queue);
     firmware_update_lock();
     bool enabled = p->enabled;
     if (p->x) {
-        if (enabled && can_resume && time_us_64() < p->reply_deadline) {
+        if (!enabled || !can_resume || time_us_64() >= p->reply_deadline) {
+            p->x = 0;
+        } else if (drained && !p->edge_only) {
             moved = state->pointer_x != p->x || state->pointer_y != p->y;
             state->pointer_x = p->x;
             state->pointer_y = p->y;
             /* Cover one 30 ms poll period plus serial/worker jitter. A
                missing observation leaves the pointer in relative mode. */
             p->position_until = time_us_64() + _MS(45);
+            p->x = 0;
+        } else if (p->x != MAX_SCREEN_COORD) {
+            p->x = 0;
         }
-        p->x = 0;
     }
     firmware_update_unlock();
 

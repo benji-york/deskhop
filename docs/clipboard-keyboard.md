@@ -159,10 +159,17 @@ protocol. While the local Pico owns a left-edge handoff, it can send 7 every
 requires a stable local position, X in 1–32767 and Y in 0–32767. Only the
 latest outstanding query of the active excursion can seed the accumulator.
 Both IDs are nonzero and query numbers increase across trips in a session.
-Outdated answers expire after 30 ms or on new physical input. The firmware
-keeps refreshing the position until a DeskHop event arrives within 45 ms of
-a valid observation. A reply alone never produces a USB input event, switches
-outputs, reads text or renews the PING lease.
+Replies must arrive within 30 ms. New physical input normally invalidates
+a pending answer. The firmware keeps refreshing the position until a DeskHop
+event arrives within 45 ms of a valid observation.
+
+Starting in 0.134, if the only intervening reports are rightward pushes
+without buttons or scrolling, the firmware still accepts an exact right
+edge (X = 32767). The query is consumed immediately. Only another rightward
+push within 30 ms of that reply can use it. Reversing, clicking or scrolling
+discards this observation. Normal switch thresholds and locks still apply.
+A reply alone never produces a USB input event, switches outputs, reads
+text or renews the PING lease.
 
 In frame 7, bit 0 of byte 32 requests a local display sleep assertion.
 Bit 1 marks a status-only frame during a button hold. It advances the

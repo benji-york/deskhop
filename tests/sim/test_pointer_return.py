@@ -165,6 +165,77 @@ def round_trip(s, source):
     focus(s, B)
 
 
+def split_edge_reply(s, helper, source=B, x=32767, extra_delay=0):
+    # The console reads 32 bytes per tick. The trackball can keep reporting
+    # rightward motion even when macOS has clamped the visible cursor.
+    reply = frame(8, 'QIIHH', SESSION, *helper.query(), x, 12345)
+    helper.send(reply[:32])
+    event(s, source, x=2)
+    event(s, source, x=3)
+    s.advance(extra_delay)
+    helper.send(reply[32:])
+    return reply
+
+
+def right_edge_push(s, source, split):
+    helper = enter(s, source)
+    if split:
+        # Reply at 26 ms. The next push crosses the original query deadline
+        # and a return-task tick, but is only 6 ms after the valid reply.
+        split_edge_reply(s, helper, source, extra_delay=16000)
+        s.advance(6000)
+    else:
+        # The report reaches core 1 before its next 5 ms return task.
+        helper.send(frame(8, 'QIIHH', SESSION, *helper.query(), 32767, 12345))
+    focus(s, A)
+    pointer(s, source, x=1)
+    s.advance(10000)
+    focus(s, B)
+    event(s, B, output=B, x=2, absolute=(2, 12345))
+
+
+def right_edge_guards(s):
+    helper = enter(s, B)
+    split_edge_reply(s, helper, x=32766)
+    event(s, B, x=2)  # Only the exact right edge survives intervening motion.
+    split_edge_reply(s, helper, extra_delay=21000)
+    event(s, B, x=2)  # Even an exact edge cannot answer a 31 ms old query.
+    split_edge_reply(s, helper)
+    s.advance(31000)
+    event(s, B, x=2)  # Expired.
+    for report in (dict(x=-1), dict(buttons=2), dict(buttons=1, x=2),
+                   dict(wheel=1, x=2), dict(pan=-1, x=2)):
+        replay = split_edge_reply(s, helper)
+        first = len(s.reports(A))
+        s.advance(6000)
+        focus(s, A)
+        assert len(s.reports(A)) == first, 'edge observation generated host input'
+        event(s, B, **report)
+        if report.get('buttons'):
+            event(s, B)
+        helper.send(replay)
+        event(s, B, x=3)
+    focus(s, A)
+
+
+def right_edge_modes(s):
+    helper = enter(s, B)
+    for modifiers, usage in ((CTRL_SHIFT, G), (0x10, 0x0e)):  # Gaming and Right Ctrl + K.
+        split_edge_reply(s, helper)
+        tap(s, modifiers, usage)
+        event(s, B, x=2)
+        tap(s, modifiers, usage)
+        event(s, B, x=2)
+    split_edge_reply(s, helper)
+    key(s, COMMAND)
+    s.advance(5000)
+    event(s, B, wheel=1, x=2)
+    key(s)
+    tap(s, CTRL_SHIFT, Z)
+    event(s, B, x=2)
+    focus(s, A)
+
+
 def trackpad_return(s, move):
     # The built-in trackpad is invisible to both Picos. After the trackball
     # leaves A, only the Mac's observations can reveal where the user returned.
@@ -405,9 +476,12 @@ def main():
     args = parser.parse_args()
     cases = [(case, {'source': source}) for case in (round_trip, stale, detach_during_handoff)
              for source in (A, B)]
+    cases += [(right_edge_push, {'source': source, 'split': split})
+              for source in (A, B) for split in (True, False)]
     cases += [(trackpad_return, {'move': move}) for move in (False, True)]
     cases += [(case, {}) for case in
-              (stale_position_and_reconnect, keepawake_controls, keepawake_timeout,
+              (right_edge_guards, right_edge_modes, stale_position_and_reconnect,
+               keepawake_controls, keepawake_timeout,
                explicit_switch, entry_guards, unarmed)]
     # Wrong session, X at the edge, either axis beyond range, nonzero padding.
     cases += [(malformed, {'offset': offset, 'value': value}) for offset, value in
