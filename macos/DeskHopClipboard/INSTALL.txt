@@ -40,7 +40,7 @@ firmware, permission errors and invalid protocol responses stop the connection.
 Correct the issue and choose Resume. Pause stops discovery and remains
 paused after replug or login. A successful connection refreshes the saved port.
 
-Optional Universal Control support in DeskHop Clipboard 0.2.0
+Optional Universal Control support in DeskHop Clipboard 0.2.0 and later
 
 On the Mac with the free left edge, use firmware 0.133 or later and one active
 local display. Set that output to macOS, left, one screen in DeskHop. The Mac
@@ -62,12 +62,14 @@ the display request.
 
 Clipboard details
 
-Common smart quotes, dashes/minus, nonbreaking spaces and ellipses convert to
-ASCII; CR/CRLF become LF. The original clipboard is unchanged.
-Limits: the entire converted text must be 1–1024 bytes of U.S. ANSI printable
-ASCII, LF and TAB. Other characters (including accented letters and emoji) and
-oversized values are rejected in full. No clipboard
-polling, cache, content display or content logs. Use Caps off and a compatible
+DeskHop converts smart quotes to straight quotes, dashes to hyphens and
+ellipses to three periods. It also converts special spaces, bullets, common
+arrows, math symbols and ligatures such as ﬁ. Other non-ASCII characters
+become question marks. The original clipboard is unchanged.
+Printable ASCII, tabs and line breaks are preserved. CR/CRLF become LF.
+DeskHop skips the paste if it contains other ASCII controls or exceeds 1024
+bytes after conversion. It never polls, caches, displays or logs clipboard
+contents. Use Caps off and a compatible
 input source/remapper. Firmware v0.117 defaults to Caps off when no host LED report
 arrives; reported Caps on still blocks typing. An unreported Caps-on state may
 change letter case. Older v0.115–116 requires a fresh Caps-off LED report.

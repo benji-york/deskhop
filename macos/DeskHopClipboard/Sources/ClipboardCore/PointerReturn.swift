@@ -13,10 +13,14 @@ public final class PointerReturn {
         var count = 1
     }
     private var candidate: Candidate?
+    private var leftEdge: (bounds: CGRect, last: TimeInterval)?
 
     public init() {}
 
-    public func reset() { candidate = nil }
+    public func reset() {
+        candidate = nil
+        leftEdge = nil
+    }
 
     static var activeDisplayCount: UInt32 {
         var count: UInt32 = 0
@@ -39,18 +43,37 @@ public final class PointerReturn {
         }
     }
 
-    // A USB handoff may precede our first poll. Requiring a previous sample
-    // at the edge would strand fast returns that stop inside the local screen.
     package func observe(point: CGPoint, bounds: CGRect, displays: UInt32,
                          buttons: Int, frontmost: String?, now: TimeInterval)
         -> (x: UInt16, y: UInt16)? {
         guard displays == 1, buttons == 0,
-              let frontmost, !frontmost.isEmpty, frontmost != "com.apple.universalcontrol",
+              let frontmost, !frontmost.isEmpty,
               bounds.size.width > 1, bounds.size.height > 1,
               bounds.width.isFinite, bounds.height.isFinite,
               point.x.isFinite, point.y.isFinite, now.isFinite,
-              bounds.contains(point), point.x >= bounds.minX + 16 else {
+              bounds.contains(point) else {
             reset()
+            return nil
+        }
+
+        // Universal Control can retain keyboard focus after the pointer
+        // returns. In that case require a continuous sequence from the left
+        // edge on this display. Local focus still permits fast returns that
+        // crossed the edge before the first poll.
+        if point.x < bounds.minX + 16 {
+            candidate = nil
+            leftEdge = (bounds, now)
+            return nil
+        }
+        if let edge = leftEdge {
+            if edge.bounds == bounds, now > edge.last, now - edge.last <= Self.sampleLifetime {
+                leftEdge = (bounds, now)
+            } else {
+                leftEdge = nil
+            }
+        }
+        guard frontmost != "com.apple.universalcontrol" || leftEdge != nil else {
+            candidate = nil
             return nil
         }
 

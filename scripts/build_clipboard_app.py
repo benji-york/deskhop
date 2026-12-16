@@ -109,9 +109,12 @@ def main():
             (b'', 1, b''), (b'A\tB\n', 0, b'A\tB\n'),
             (b'x' * 1024, 0, b'x' * 1024), (b'x' * 1025, 3, b''),
             (b'CR\rLF\r\n', 0, b'CR\nLF\n'),
-            ('“It’s\u00a01–2…”—yes'.encode(), 0, b'"It\'s 1-2..."-yes'),
-            ('”' * 1024, 0, b'"' * 1024), ('…' * 342, 3, b''),
-            ('emoji \U0001f642'.encode(), 4, b'')):
+            ('“It’s\u00a01–2…”—yes', 0, b'"It\'s 1-2..."-yes'),
+            ('• ﬁle → ≤ 2 🙂', 0, b'* file -> <= 2 ?'),
+            ('…' * 341 + '🙂', 0, b'.' * 1023 + b'?'), ('…' * 342, 3, b''),
+            ('café 中文 🙂 ok', 0, b'caf? ?? ? ok'),
+            ('🙂' * 1024, 0, b'?' * 1024), ('🙂' * 1025, 3, b''),
+            (b'bad\x1bcontrol', 4, b'')):
             if isinstance(text, str):
                 text = text.encode()
             result = run([reader, '--fixture'], input=text, capture_output=True)

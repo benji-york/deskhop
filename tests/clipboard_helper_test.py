@@ -408,7 +408,7 @@ class NativeBoundaryTests(unittest.TestCase):
     def test_swift_fixture_only(self):
         reader = os.environ['DESKHOP_TEST_NATIVE_READER']
         for value in (b'', b'Hello\n\tWorld!', bytes(range(32,127)), b'a'*1024,
-                      b'a'*1025, b'\0', 'é'.encode()):
+                      b'a'*1025, b'\0'):
             result = subprocess.run([reader, '--fixture'], input=value, capture_output=True, check=True)
             self.assertEqual(result.stderr, b'')
             expected = p.classify(value)
@@ -417,17 +417,27 @@ class NativeBoundaryTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == 'darwin' and os.environ.get('DESKHOP_TEST_NATIVE_READER'),
                          'native fixture binary not requested')
-    def test_swift_typography_translation(self):
+    def test_swift_non_ascii_replacement(self):
         reader = os.environ['DESKHOP_TEST_NATIVE_READER']
         fixtures = [
-            ('‘’‚‛', b"''''"), ('“”„‟', b'""""'),
-            ('‐‑‒–—―−', b'-------'), ('\u00a0\u2007\u202f', b'   '),
+            ('‘’‚‛‹›′', b"'''''''"), ('“”„‟«»″', b'"""""""'),
+            ('‐‑‒–—―−', b'-------'),
+            ('a\u00a0b\u2007c\u202fd\u2009e\u3000f', b'a b c d e f'),
             ('“It’s 1–2…”, she said—twice.', b'"It\'s 1-2...", she said-twice.'),
+            ('• 5′ 6″ → 10 × 3 ÷ 2 ± 1', b'* 5\' 6" -> 10 x 3 / 2 +/- 1'),
+            ('a ≤ b ≥ c ≠ d ← e ↔ f', b'a <= b >= c != d <- e <-> f'),
+            ('ﬀ ﬁ ﬂ oﬃce baﬄe', b'ff fi fl office baffle'),
+            ('“Hello…” — 🙂, ﬁne?', b'"Hello..." - ?, fine?'),
+            ('a café 🙂\t中文\r\nend?', b'a caf? ?\t??\nend?'),
+            ('e\u0301 \u00ad\u200b\u202e\u2028\u2029', b'e? ?????'),
+            ('~\u0080\U0010ffff!', b'~??!'),
             ('a\r\nb\rc\n\t\r\r\n', b'a\nb\nc\n\t\n\n'),
             ('x' * 1023 + '\r\n', b'x' * 1023 + b'\n'),
             ('\r\n' * 1024, b'\n' * 1024),
-            ('”' * 1024, b'"' * 1024), # Source UTF-8 exceeds 1 KiB; output fits.
-            ('…' * 341 + 'x', b'.' * 1023 + b'x'),
+            ('…' * 341 + '🙂', b'.' * 1023 + b'?'),
+            ('x' * 1022 + '→', b'x' * 1022 + b'->'),
+            ('🙂' * 1024, b'?' * 1024), # Four UTF-8 bytes per typed byte.
+            ('x' * 1023 + '🙂', b'x' * 1023 + b'?'),
         ]
         for source, expected in fixtures:
             with self.subTest(source=source[:30]):
@@ -439,12 +449,14 @@ class NativeBoundaryTests(unittest.TestCase):
 
         for source, expected in [
             ('…' * 342, p.Status.OVERSIZE),
+            ('x' * 1023 + '→', p.Status.OVERSIZE),
+            ('x' * 1022 + 'ﬃ', p.Status.OVERSIZE),
+            ('🙂' * 1025, p.Status.OVERSIZE),
             ('”' * 1025, p.Status.OVERSIZE),
             ('\r\n' * 1025, p.Status.OVERSIZE),
             ('”' * 1024 + 'x', p.Status.OVERSIZE),
-            *[(value, p.Status.UNSUPPORTED) for value in
-              ['“ok” é', 'e\u0301', '🙂', '中文', 'ﬁ', '\u00ad', '\u200b',
-               '\u202e', '\u2028', '\0', '\x1b', '\x7f', '…' * 341 + '🙂']],
+            *[('🙂before' + chr(c) + 'after', p.Status.UNSUPPORTED)
+              for c in [*range(32), 127] if c not in (9, 10, 13)],
         ]:
             with self.subTest(source=source[:30]):
                 result = subprocess.run([reader, '--fixture'], input=source.encode(),

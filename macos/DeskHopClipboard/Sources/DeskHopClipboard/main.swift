@@ -145,7 +145,7 @@ struct SettingsView: View {
             }
             if model.loginState == .unavailable { Text("Login startup is unavailable for this bundle.").font(.callout).foregroundStyle(.secondary) }
             Divider()
-            Text("Copy on this Mac, switch to the other Mac, then press and release the DeskHop clipboard shortcut. Common quotes, dashes, spaces and ellipses are converted to ASCII. Up to 1024 bytes after conversion; other unsupported characters skip the whole paste.")
+            Text("Copy on this Mac, switch to the other Mac, then press and release the DeskHop clipboard shortcut. DeskHop converts common punctuation and symbols to ASCII. Other non-ASCII characters become question marks. The limit is 1024 bytes after conversion.")
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
             Text("Pause before using diagnostics, configuration or the updater. No clipboard history is stored. This app never displays clipboard contents.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

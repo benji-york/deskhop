@@ -7,9 +7,34 @@ let maxText = 1024
 let ok: UInt8 = 0, empty: UInt8 = 1, nonText: UInt8 = 2
 let oversize: UInt8 = 3, unsupported: UInt8 = 4, unavailable: UInt8 = 5
 
-// Deliberately small typography map, not general Unicode transliteration.
-// Each scalar emits at least one byte except the LF in CRLF, so even a huge
-// clipboard value stops after at most 2049 scalars and never grows past 1 KiB.
+// Only printable, nonempty ASCII replacements. Leave unfamiliar symbols visible.
+func asciiEquivalent(_ scalar: Unicode.Scalar) -> String {
+    switch scalar {
+    case "‘", "’", "‚", "‛", "‹", "›", "′": return "'"
+    case "“", "”", "„", "‟", "«", "»", "″": return "\""
+    case "‐", "‑", "‒", "–", "—", "―", "−": return "-"
+    case "…": return "..."
+    case "•": return "*"
+    case "←": return "<-"
+    case "→": return "->"
+    case "↔": return "<->"
+    case "×": return "x"
+    case "÷": return "/"
+    case "±": return "+/-"
+    case "≤": return "<="
+    case "≥": return ">="
+    case "≠": return "!="
+    case "ﬀ": return "ff"
+    case "ﬁ": return "fi"
+    case "ﬂ": return "fl"
+    case "ﬃ": return "ffi"
+    case "ﬄ": return "ffl"
+    default: return scalar.properties.generalCategory == .spaceSeparator ? " " : "?"
+    }
+}
+
+// Each scalar except the LF in CRLF emits at least one byte. Stop after at
+// most 2049 scalars and never grow the output past 1 KiB.
 func translate(_ text: String, into output: inout Data) -> UInt8 {
     var previousWasCR = false
     for scalar in text.unicodeScalars {
@@ -18,20 +43,16 @@ func translate(_ text: String, into output: inout Data) -> UInt8 {
             continue
         }
         previousWasCR = scalar.value == 13
-        let byte: UInt8
-        var count = 1
+        guard output.count < maxText else { return oversize }
         switch scalar.value {
-        case 9, 10, 32...126: byte = UInt8(scalar.value)
-        case 13: byte = 10 // CRLF and bare CR both become LF.
-        case 0x2018...0x201b: byte = 39 // Curly/low/reversed single quotes.
-        case 0x201c...0x201f: byte = 34 // Curly/low/reversed double quotes.
-        case 0x2010...0x2015, 0x2212: byte = 45 // Hyphens, dashes, minus sign.
-        case 0x00a0, 0x2007, 0x202f: byte = 32 // Nonbreaking spaces.
-        case 0x2026: byte = 46; count = 3 // Ellipsis.
-        default: return unsupported
+        case 9, 10, 32...126: output.append(UInt8(scalar.value))
+        case 13: output.append(10) // CRLF and bare CR both become LF.
+        case 0x80...:
+            let bytes = asciiEquivalent(scalar).utf8
+            guard bytes.count <= maxText - output.count else { return oversize }
+            output.append(contentsOf: bytes)
+        default: return unsupported // Other ASCII controls, including DEL.
         }
-        guard output.count <= maxText - count else { return oversize }
-        output.append(contentsOf: repeatElement(byte, count: count))
     }
     return output.isEmpty ? empty : ok
 }
@@ -68,9 +89,9 @@ if setrlimit(RLIMIT_CORE, &core) != 0 { exit(2) }
 let args = CommandLine.arguments
 if args.count == 2 && args[1] == "--fixture" {
     // Hardware-free path: a bounded byte fixture on stdin; no AppKit
-    // pasteboard calls. Every accepted input uses at most three UTF-8 bytes
+    // pasteboard calls. Every accepted input uses at most four UTF-8 bytes
     // per output byte, including CRLF; one extra byte detects overflow.
-    let maxFixtureBytes = maxText * 3
+    let maxFixtureBytes = maxText * 4
     var input = FileHandle.standardInput.readData(ofLength: maxFixtureBytes + 1)
     if input.count > maxFixtureBytes {
         emit(oversize)

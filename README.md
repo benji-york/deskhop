@@ -134,7 +134,7 @@ If you're gaming, there is a chance your game might not work properly with absol
 
 ### Universal Control at the left edge (experimental)
 
-With firmware **0.133 or later** on both Picos and [DeskHop Clipboard 0.2.0](macos/DeskHopClipboard/README.md#universal-control)
+With firmware **0.133 or later** on both Picos and [DeskHop Clipboard 0.2.3](macos/DeskHopClipboard/README.md#universal-control)
 on DeskHop's left Mac, enable **Use Universal Control at the left edge**.
 This requires one active local display. The Mac farther left needs only
 [Apple Universal Control](https://support.apple.com/102459).
@@ -146,6 +146,8 @@ original Mac's screen. DeskHop resumes absolute tracking at that position on
 your next input. With **0.134 or later**, you can also keep rolling right
 after returning. Once the helper sees a stable pointer at the right edge,
 the next rightward push can switch to the other wired computer.
+Clipboard 0.2.3 can recognize the return even when a click on the far-left
+Mac leaves keyboard focus there.
 If the helper disconnects mid-trip, reconnect it or use F24 to switch outputs.
 For a quick trial on older firmware, toggle gaming mode on and off manually.
 

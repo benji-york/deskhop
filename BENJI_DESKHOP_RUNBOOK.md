@@ -7,6 +7,23 @@ the coupled Sofle/QMK firmware, how to build and deploy both, and the failure
 modes already diagnosed. It is intentionally more specific than the upstream
 README.
 
+## Right-edge update v0.134 (2026-12-16)
+
+Both Picos upgraded from v0.133 to v0.134 to address the
+[missed switch from A to B](#missed-switch-from-a-to-b).
+Pico A received the tested image over USB and updated B. Both boards passed
+the full-slot CRC32 check (`cfcf5c4b`) and core progress checks. A's saved
+settings were unchanged. The 24-second update, prior firmware and settings
+backups are under `build/updater/runs/20261216T183347Z-ya2yt_17/`.
+The firmware source for that image is in commit `86ebfa5`.
+
+DeskHop Clipboard 0.2.1 on A reconnected on `/dev/cu.usbmodem21303`.
+Only the expected firmware version changed to 0.134. Universal Control
+and resume on launch stayed enabled. The physical right-edge failure
+recurred on v0.134. Layer 3 + S still worked. The first
+[retest with Clipboard 0.2.3](#keyboard-focus-can-stay-on-the-left-mac)
+passed on the same firmware.
+
 ## Universal Control deployment v0.133 (2026-12-16)
 
 Both Picos upgraded from v0.131 to v0.133. A received the verified image
@@ -35,7 +52,7 @@ X at zero, losing the continued push needed at A's outer left edge. Gaming
 mode is also a fallback on older firmware. Toggle it back off for the new
 feature.
 
-- Use firmware 0.133 on both boards and DeskHop Clipboard 0.2.0 on A. Keep A
+- Use firmware 0.134 on both boards and DeskHop Clipboard 0.2.3 on A. Keep A
   set to macOS, left, one screen. The new Mac needs no DeskHop software.
 - Pause the helper before maintenance. After both boards verify, enter the
   exact new firmware version, check **Use Universal Control at the left edge**
@@ -107,7 +124,7 @@ still lists an older device path.
 
 ### Left trackpad pointer jump
 
-**Leave v0.133 and Clipboard 0.2.0 as deployed.** On 2026-12-16 Benji
+**Observed with v0.133 and Clipboard 0.2.0.** On 2026-12-16 Benji
 decided to revisit the jump if it becomes disruptive. He saw a jump but
 could not tell which screen it appeared on or exactly when it happened.
 
@@ -163,14 +180,135 @@ The corresponding DeskHop display requests ended around 11:33:32 and
 returned the pointer. The logs do not identify the keystroke or show
 whether the firmware received a usable position at the time of the failure.
 
-While a handoff is active, `do_screen_switch` suppresses edge switching.
-New trackball reports can invalidate a position before `pointer_return_task`
-applies it. In a paired simulation, continuous rightward movement timed this
-way kept A selected even at the right edge. A 180 ms pause followed by
-another push switched to B. In a separate run F24 switched immediately
-and cancelled the handoff. These are possible explanations and recovery
-steps. The incident's exact cause remains open.
+**Reproduced on v0.133 at 12:04 CST.** Benji pushed right with the
+trackball and used Layer 3 + S to reach B. Universal Control restored A's
+cursor at 12:04:02.343. From 12:04:04.868 until the display assertion
+cleared at 12:04:16.189, the pointer stayed at or very near A's right
+edge. Buttons were up. The independent monitor reported local focus and
+repeated intervals when its return check would pass. Later Universal
+Control logs show keyboard focus stayed remote. The monitor
+recorded neither the raw trackball reports nor the actual serial replies.
 
+In v0.133, a trackball report can cancel a position query while the reply
+is in transit or discard the reply before the 5 ms return task runs.
+macOS can hold the cursor at the edge while these reports keep arriving.
+DeskHop then stays in relative mode and `do_screen_switch` suppresses the
+crossing. In simulation, a 180 ms pause followed by another push worked.
+F24 also switched immediately and cancelled the handoff.
+
+**Firmware v0.134, deployed.** While the
+trackball keeps moving right with no buttons or scrolling, accept only
+the exact right edge from a matching query answered within 30 ms. Another
+physical push within 30 ms of that reply can switch to B. The helper cannot
+switch outputs on its own. Clipboard 0.2.0 and 0.2.1 both support this
+change with the expected version set to 0.134.
+
+The paired simulator used the real Swift return detector, the observed
+cursor regions and synthetic trackball reports. In three of four timing
+cases v0.133 stayed on A for the full 11.32 seconds until F24. The candidate
+crossed on the first push after a valid reply in all four cases. A second
+pass checked all 24 timing offsets for reports spaced 1, 5, 8 and 10 ms
+apart with replies delayed 3, 15, 26 and 29 ms. All 96 cases crossed.
+These results support the timing explanation without proving the cause
+on hardware. The local log and reconstruction are in
+`build/awake/right/repro-1203.log` and `build/awake/right/compare.py`
+outside Git. The repeatable firmware cases are in
+`tests/sim/test_pointer_return.py`.
+
+All 77 fast-tier checks passed, including 28 pointer-return scenarios.
+Both ARM builds retained the 16 KiB runtime reserve. The installed image
+matches `build/releases/deskhop-v0.134-0szba_om/manifest.json`
+with full-slot CRC32 `cfcf5c4b`.
+
+**December 16 retest on v0.134 with Clipboard 0.2.1.** Benji returned
+with the trackball and needed Layer 3 + S to reach B again. In the
+12:47 CST window, Universal Control hid A's cursor at 12:47:39.926,
+warped it at 12:47:43.181 and showed it at 12:47:43.188. Clipboard's
+DeskHop display assertion began at 12:47:39 and ended at 12:47:47.
+Another return at 12:48:01.458 had no corresponding DeskHop assertion.
+These logs do not timestamp the shortcut or establish whether the helper
+sent a usable position. The passing simulation did not resolve the live
+failure.
+
+**Six successful handoffs at 12:53:16–12:53:42 CST.** Benji reported
+normal operation with the same firmware, settings and running helper.
+On each return the independent position check saw a stable point inside
+A. Relative mouse reports stopped and primary USB traffic resumed
+354–1,063 ms before the pointer first reached the right edge. This is
+consistent with ordinary absolute tracking resuming in the middle of A.
+These trips did not exercise the new recovery for a pointer that reaches
+the right edge while still in relative mode.
+
+The passive trace is in `build/awake/live134/roll.log` and the summary
+in `build/awake/live134/trips.log` outside Git. It records cursor regions,
+keep-awake state, USB report counts and total serial bytes. The primary
+interface carries other reports too. Byte counts alone cannot confirm
+that a position reply reached the firmware. If this recurs, compare
+relative activity at the right edge with a two-second hands-off pause
+there and a fresh push before using Layer 3 + S.
+
+### Keyboard focus can stay on the left Mac
+
+On December 16 Benji reported that pressing a keyboard key let him cross
+from A to B again. The 13:42 CST log shows Universal Control taking
+keyboard focus at 13:42:43.069 and showing the pointer on A at
+13:42:47.880. macOS recorded a local button click at 13:42:57.049 and
+Universal Control lost foreground status 5 ms later. The DeskHop display
+assertion ended that second. The log does not identify the physical key.
+
+The failures around 12:04, 12:47 and 13:42 all followed a transfer of
+keyboard focus to the left Mac. None of the six successful 12:53 trips
+included that transfer. The older monitor ran a plain run loop and could
+disagree with macOS about the foreground app. In the 13:47 check using
+the AppKit event loop, relative reports continued on A after the cursor
+returned. Serial traffic rose from about 37 to 69 frames per second after
+a local click released focus. That is consistent with position replies
+resuming. The monitor saw byte counts only. Local evidence is under
+`build/awake/key134/` in `focus.log`, `retake.log` and `trial.log`.
+
+An ordinary key had no special effect in the paired firmware simulation.
+In Clipboard through 0.2.2, the return detector rejected every position
+while Universal Control was frontmost. The 0.2.3 test build accepts a
+stable return in that case only after sampling A's left margin and then
+the interior on the same display without interruption. It leaves keyboard
+focus alone. A gap over 120 ms, a held button or a new handoff resets the
+check. The original helper stalled under remote focus with and without a
+pause. The revised helper passed 24 simulated crossings with v0.134.
+
+The local test package `build/clipboard-app/DeskHop-Clipboard-0.2.3.zip`
+combines the pointer change with the 0.2.2 clipboard work from
+`codex/clipboard-keyboard`. The staging files are in
+`build/awake/key134/candidate/`. The ZIP passed strict signature checks
+after extraction. Its clipboard reader matched the installed 0.2.2 reader
+byte for byte. The combined sources are now in this checkout.
+Run `make helper-app` to build the universal app and ZIP without installing.
+
+**Installed on A at 14:17 CST on December 16.** Clipboard 0.2.3 (build 5)
+replaced 0.2.2 in `~/Applications`. The installed signature verified and
+the executable matched the package. One helper reconnected to
+`/dev/cu.usbmodem21303` with one active display. Settings were unchanged,
+including firmware 0.134, Universal Control and automatic resume. The
+previous app and preference backups are in `build/awake/key134/install-023/`.
+Neither Pico was reflashed.
+
+**Physical retest passed at 14:19 CST on December 16.** With Clipboard
+0.2.3 and firmware 0.134, Benji rolled left with the trackball, clicked
+there and confirmed a clean crossing through A to B without a click or
+keystroke on A. Universal Control took keyboard focus at 14:19:03.959,
+showed A's cursor at 14:19:04.492 and kept focus until 14:19:16.332.
+
+The last relative report was observed at 14:19:04.917. Sustained primary
+USB reports resumed at 14:19:05.070 while the pointer was inside A,
+about 380 ms before it reached the right edge. The display assertion
+had cleared by then. This is consistent with normal tracking resuming
+while keyboard focus was still on the left Mac. The passive trace and
+focus events are in `build/awake/key134/live023/` outside Git.
+This was one successful trial. Layer 3 + S remains the fallback.
+
+Repeat the crossing without pausing on A and after using each trackpad.
+Check that resting at the edge alone never changes outputs. Also try a
+diagonal push. The crossing uses the height from the Mac's last sample
+plus the new movement, so watch for a vertical offset on B.
 If it recurs, note the return device and whether a pause helps. On A check
 `pmset -g assertions` for `DeskHop Universal Control` before the shortcut.
 Compare the last position reply, the next physical input and the selected
@@ -396,13 +534,15 @@ location. Existing login registration is preserved; the target does not enable
 it for a new user or change firmware. Both commands have been exercised, and
 the installed helper reconnected with Launch at login still checked.
 
-On 2026-09-19, the helper gained a small typography translation map: smart
-quotes to ASCII quotes, Unicode hyphens/dashes/minus to `-`, nonbreaking spaces
-to spaces, ellipses to `...`, and CR/CRLF to LF. It changes only the transmitted
-text; the source clipboard is untouched. The 1024-byte limit applies after
-conversion. Other unsupported characters still reject the entire value; there
-is no general transliteration. See the exact
-[translation table](scripts/clipboard/README.md#data-and-timing-contract).
+Clipboard 0.2.2 converts common punctuation, spaces, arrows, math symbols
+and ligatures to ASCII before L3-V types the text. It keeps the `?` fallback
+from 0.2.1 for other non-ASCII code points, including emoji. The source clipboard
+stays unchanged. The helper converts CR/CRLF to LF and keeps tabs. Unsupported
+ASCII controls and text over 1024 bytes after conversion still skip the paste.
+See the [translation table](scripts/clipboard/README.md#data-and-timing-contract).
+
+The earlier helper from 2026-09-19 converted common typography to ASCII
+equivalents and rejected the whole paste for other non-ASCII characters.
 All 33 helper tests (including compiled native-reader fixtures) passed, followed
 by the Swift app tests, universal bundle checks and `make install-helper-app`.
 The installed app showed Connected to A on v0.128 with Launch at login enabled.

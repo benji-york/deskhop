@@ -64,4 +64,34 @@ func runPointerReturnTests() throws {
     let corner = poll(600.5, 500.5, bounds: changed)
     XCTAssertEqual(corner?.x, 32767)
     XCTAssertEqual(corner?.y, 32767)
+
+    // Clicking on the left Mac can leave keyboard focus there after the
+    // pointer has crossed back. No local key or click should be necessary.
+    let uc = "com.apple.universalcontrol"
+    detector.reset()
+    for _ in 0..<8 { XCTAssertTrue(poll(500, frontmost: uc) == nil) }
+    for _ in 0..<12 { XCTAssertTrue(poll(0, frontmost: uc) == nil) }
+    XCTAssertTrue(poll(15, frontmost: uc) == nil)
+    XCTAssertTrue(poll(170, frontmost: uc) == nil)
+    XCTAssertTrue(poll(500, frontmost: uc) == nil)
+    XCTAssertTrue(poll(500, frontmost: uc) == nil)
+    XCTAssertEqual(poll(500, frontmost: uc)?.x, 16384)
+    XCTAssertTrue(poll(1000, frontmost: uc) == nil)
+    XCTAssertTrue(poll(1000, frontmost: uc) == nil)
+    XCTAssertEqual(poll(1000, frontmost: uc)?.x, 32767)
+
+    // A previous trip, a button hold, a gap or a changed display must not
+    // authorize a position that might be parked on the center Mac.
+    for interrupt: () -> Void in [
+        { detector.reset() },
+        { _ = poll(50, buttons: 1, frontmost: uc) },
+        { _ = poll(50, after: 0.2, frontmost: uc) },
+        { _ = poll(150, frontmost: uc, bounds: changed) },
+        { _ = poll(50, displays: 2, frontmost: uc) },
+        { _ = poll(50, frontmost: nil) },
+    ] {
+        XCTAssertTrue(poll(0, frontmost: uc) == nil)
+        interrupt()
+        for _ in 0..<5 { XCTAssertTrue(poll(500, frontmost: uc) == nil) }
+    }
 }

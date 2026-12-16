@@ -23,7 +23,7 @@ checks the signature/bundle/architectures, tests only the reader's `--fixture`
 mode, and creates:
 
 * `build/clipboard-app/DeskHop Clipboard.app`
-* `build/clipboard-app/DeskHop-Clipboard-0.2.0.zip`, including `INSTALL.txt`
+* `build/clipboard-app/DeskHop-Clipboard-0.2.3.zip`, including `INSTALL.txt`
 
 Use the ZIP or the install target if the project lives in a synced Documents
 folder. File Provider can add Finder metadata to the loose app there and break
@@ -107,12 +107,12 @@ not cryptographic authentication against a malicious USB device.
 Copy on either Mac with a connected helper, select the other Mac in DeskHop,
 and press/release the proposed Sofle
 **Layer 3 V / bare F23** shortcut. Only a fresh request reads the clipboard.
-The helper converts common smart quotes to ASCII quotes, hyphens/dashes/minus
-to `-`, nonbreaking spaces to spaces, ellipses to `...`, and CR/CRLF to LF.
-The source clipboard stays unchanged. The entire converted value must be
-1–1024 bytes of US ANSI printable ASCII, LF and TAB. Other characters (including
-accented letters and emoji) and oversized values reject completely; nothing is
-truncated or silently dropped. See the exact
+The helper converts common punctuation, spaces, arrows, math symbols and
+ligatures to ASCII. Other non-ASCII code points become `?`. For example,
+`“It’s ﬁne…” — 🙂` becomes `"It's fine..." - ?`.
+The source clipboard stays unchanged. Printable ASCII, tabs and line breaks
+are preserved, with CR/CRLF converted to LF. Other ASCII controls or more
+than 1024 bytes after conversion skip the entire paste. See the
 [translation table](../../scripts/clipboard/README.md#data-and-timing-contract).
 Caps must be off for
 correct case. Firmware v0.117 uses Caps-off as the default when the host omits LED
@@ -180,8 +180,13 @@ is connected. Only the center Mac needs the helper for this feature.
    resumes. F24 (Sofle Layer 3 + S) switches outputs unless switch lock is on.
 
 While the board requests a position, the app checks the local cursor, display
-bounds, button state and whether Universal Control is frontmost. It infers
-return from three almost stationary local samples over at least 50 ms.
+bounds, button state and foreground app. It infers return from three almost
+stationary local samples over at least 50 ms. After a click on the left Mac,
+Universal Control may keep keyboard focus even though the pointer is back.
+In that case, the helper also requires a recent sequence of samples from
+the center display's leftmost 16 points into its interior. A button hold,
+display change, new trip or sampling gap over 120 ms clears that evidence.
+The helper never clicks or changes keyboard focus.
 It sends only normalized coordinates and protocol identifiers to the local
 Pico. DeskHop mirrors its pointer position to its peer as usual. The app
 saves no cursor history and these requests never read the clipboard. While the
