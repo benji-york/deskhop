@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.6)
 ## Version Configuration.
 ## Define e.g. 0.72 as major 0 and minor 72
 set(VERSION_MAJOR 0)
-set(VERSION_MINOR 134)
+set(VERSION_MINOR 135)
 
 ## Release Type Selection
 option(DH_DEBUG "Build a debug version" OFF)
@@ -180,6 +180,9 @@ target_compile_definitions(${binary}
     DH_CRASH_RECORD=$<BOOL:${DH_CRASH_RECORD}>
     DH_TEST_RIG=$<BOOL:${DH_TEST_RIG}>
     DH_TEST_RIG_SCRATCH=1
+    # DeskHop never prints floats. Keep the SDK's unused floating-point
+    # formatting code out of the copy-to-RAM image.
+    PICO_PRINTF_SUPPORT_FLOAT=0
     PIO_USB_USE_TINYUSB=${PIO_USE_TINYUSB}
     PIO_USB_DP_PIN_DEFAULT=${DP_PIN_DEFAULT}
     __disk_file_path__="${DISK_BIN}"
