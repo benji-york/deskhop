@@ -1,10 +1,188 @@
 # Benji's DeskHop setup and maintainer runbook
 
-This is the durable record of the DeskHop work done for Benji's two-Mac setup.
+This is the durable record of Benji's two wired Macs and the third Mac
+connected through Universal Control.
 It describes the physical installation, the behavior added to the DeskHop fork,
 the coupled Sofle/QMK firmware, how to build and deploy both, and the failure
 modes already diagnosed. It is intentionally more specific than the upstream
 README.
+
+## Universal Control deployment v0.133 (2026-12-16)
+
+Both Picos upgraded from v0.131 to v0.133. A received the verified image
+over PICOBOOT and B updated through A. Both full-slot scans matched CRC32
+`1cf4bdba` and both boards passed the core progress checks. A's saved
+settings were byte-for-byte unchanged. The 24-second update, previous image
+and settings backups are recorded under
+`build/updater/runs/20261216T163608Z-l9x8l_ue/` (see `result.json`).
+
+DeskHop Clipboard 0.2.0 (build 2) was installed in `~/Applications` on A.
+The signature verified, the installed executable matched the packaged app
+and the helper saved firmware 0.133 with Universal Control enabled. The
+session worker was listening on `/dev/cu.usbmodem21303` with one active
+local display. All three physical return methods worked. Two observations
+worth tracking are the [left trackpad pointer jump](#left-trackpad-pointer-jump)
+and a later [missed switch from A to B](#missed-switch-from-a-to-b).
+
+The December 14 settings backup puts A on the **left** of B. With the new Mac
+connected through Universal Control, the order is now **Universal Control Mac
+↔ A (center) ↔ B (right)**. The trackball is still plugged into Pico B and
+the Sofle into Pico A. The left and right labels on the PCB describe sockets.
+The output positions in settings determine where DeskHop switches.
+
+Gaming mode (Layer 3 + G) worked in the user's live test. Absolute mode pins
+X at zero, losing the continued push needed at A's outer left edge. Gaming
+mode is also a fallback on older firmware. Toggle it back off for the new
+feature.
+
+- Use firmware 0.133 on both boards and DeskHop Clipboard 0.2.0 on A. Keep A
+  set to macOS, left, one screen. The new Mac needs no DeskHop software.
+- Pause the helper before maintenance. After both boards verify, enter the
+  exact new firmware version, check **Use Universal Control at the left edge**
+  and choose **Connect / Resume**. The option defaults to off. The app retains
+  USB discovery from the December 14 Swift archive. See the
+  [helper guide](macos/DeskHopClipboard/README.md#universal-control).
+- Roll to the left edge and keep going without holding a button. The first
+  report lands on the edge. Further leftward motion sends raw deltas to A.
+  The keyboard remains routed to A and macOS handles Universal Control.
+- Return with the trackball, the left Mac's trackpad or A's trackpad. Stop
+  briefly at least 16 points inside A. The helper updates both Picos' cursor
+  position through A until the next DeskHop input. This also covers moving a
+  trackpad again after a pause. Switching to B by pushing right resumes once
+  the return position is known and DeskHop takes over.
+- If the helper quits mid-trip, relative motion continues. Reconnect it or
+  use Layer 3 + S to change outputs. Clear switch lock first if necessary.
+  Disable the feature by pausing the helper, clearing the checkbox and
+  reconnecting. There is no new flash setting or QMK shortcut.
+
+**Keep-awake on A** uses a timed macOS display sleep assertion during the
+trackball handoff. No Jitter or Pong reports go to A during this period.
+Protection starts on the first status update because even continuous input
+could go to the left Mac. B keeps its normal Jitter schedule. Layer 3 + X
+disables the request and Layer 3 + J restores it. The existing system-wide
+timeout (1,800 seconds in the December 14 backup) ends the request after
+30 minutes without physical input through DeskHop. Neither app polling nor
+either Mac's built-in trackpad restarts this timer. Returning by trackpad
+leaves the request subject to that timeout until the next DeskHop mouse
+event completes the handoff. A trackpad-only departure cannot begin one.
+
+Use `pmset -g assertions` on A to look for `DeskHop Universal Control`.
+The helper drops it on session exit or when status updates stop for 350 ms.
+Each renewal also has a five-second macOS timeout. Once released, macOS
+applies normal idle sleep rules. This does not change lock settings.
+
+With the option enabled on a compatible output, byte 2 of the mouse button
+sync requests raw motion on UART message 64. Its payload has the mouse report
+layout with signed relative axes. The selected Pico then integrates both
+sources, arbitrates the edge and mirrors X/Y. Buttons and wheels without
+motion retain their position-neutral transport. The
+[DHC2 extension](docs/clipboard-keyboard.md#cdc-protocol-v2) uses a fresh
+session, trip and query to reject delayed observations. The Mac infers
+return from its local pointer and foreground app. It cannot directly confirm
+Universal Control's routing.
+
+The December 16 candidate passed all 77 commands in the fast tier, including
+22 paired handoff cases and 27 Swift test groups. A separate simulated
+C-to-Swift exchange exercised the real request and response bytes with
+fixture cursor positions. On A, `pmset` showed one real assertion at 1,799.9
+seconds of simulated inactivity and none at 1,800 seconds. Fresh Sofle input
+restarted it. The same check covered a drag, Layer 3 + X/J, trackpad return
+and resumption of absolute movement. A separate timed check confirmed that
+macOS expires the assertion after renewals stop.
+Both the normal ARM build and the test-rig build linked with the full 16 KiB
+runtime reserve. The normal release uses `-O2` for mouse processing and
+`-Os` for descriptor parsing and pointer return.
+
+| Candidate | Local artifact | Verification |
+| --- | --- | --- |
+| Firmware, normal build | `build/releases/deskhop-v0.133-s8m0pupj/manifest.json` | Full-slot CRC32 `1cf4bdba` |
+| Helper, universal build | `build/clipboard-app/DeskHop-Clipboard-0.2.0.zip` | SHA-256 `58a8cec01eba2ff3e3129c624426a54889af15b20f47f7c9656123cbc4374703` |
+
+The ZIP passed strict code signature verification after extraction and a
+temporary test installation. Use that package or the updated install target.
+The synced Documents folder adds Finder metadata to loose app bundles.
+The hardware-free flash plan used A's matching USB identity on
+`/dev/cu.usbmodem21303`. Recheck the port before deploying. The profile
+still lists an older device path.
+
+### Left trackpad pointer jump
+
+**Leave v0.133 and Clipboard 0.2.0 as deployed.** On 2026-12-16 Benji
+decided to revisit the jump if it becomes disruptive. He saw a jump but
+could not tell which screen it appeared on or exactly when it happened.
+
+In the 11:11 CST test, the trackball pushed through A's left edge on all
+three trips. The return devices below follow the agreed test order. The
+times come from Universal Control hiding and finally restoring A's cursor.
+
+| Return device | Time away | What the center Mac recorded |
+| --- | ---: | --- |
+| Trackball | 2.26 s | Smooth return. The display assertion cleared about 0.4 s later. |
+| Left Mac's trackpad | 6.51 s | Two large position changes, from the edge to the interior and back to the edge, before the pointer moved inside A. |
+| Center Mac's trackpad | 1.87 s | Smooth return. The display assertion cleared about 0.4 s after the next trackball movement. |
+
+The keep-awake request stayed active across both trackpad trips. During
+the second return, Universal Control logged a source change at 11:11:15.856,
+then `Warp Location` at 11:11:15.859 and 11:11:16.117, **258 ms apart**.
+It briefly showed and hid the cursor at the first warp and showed it again
+at 11:11:16.149. The first large movement preceded the monitor's first
+return-ready sample. The foreground app stayed local throughout the test,
+so checking it alone would have missed the handoffs.
+
+The timing points to Universal Control repositioning the cursor when the
+left Mac takes over input. We did not capture live USB mouse reports.
+The replay modeled 258 ms at a temporary interior position, 32 ms at the
+edge, then movement to a new resting point. We varied the start time in
+1 ms steps across the helper's 30 ms polling interval. In every
+run, the helper accepted the temporary interior position after 60–89 ms,
+but neither Pico sent mouse movement during the return. The first trackball
+movement after settling used the final position. A longer wait could guard
+against a trackball movement during that transient window. It would not
+prevent macOS's own cursor relocations.
+
+**If it recurs**, repeat the trackball-out, left-trackpad-back trip with
+Layer 3 + G enabled before departure, then turn gaming mode off. This
+keeps movement relative and bypasses automatic return. Compare Universal
+Control's `Warp Location` timestamps with DeskHop's absolute and relative
+USB reports (IDs 2 and 5) and the first trackball movement. Check whether
+the jump happens on first touching the trackpad, crossing the edge or
+resuming the trackball. The original local evidence is in
+`build/awake/monitor/ordered-1110.log` and `build/awake/jump/check.py`.
+These files are outside Git.
+
+### Missed switch from A to B
+
+Later on December 16, Benji could not roll from the center Mac (A) to the
+right Mac (B). **Layer 3 + S (F24) switched outputs and restored normal
+operation.** If this happens again, release the buttons, pause briefly
+on A and push right again. If the edge still fails, use Layer 3 + S.
+
+Universal Control restored A's cursor at 11:33:21.747 and 11:33:39.719 CST.
+The corresponding DeskHop display requests ended around 11:33:32 and
+11:33:44. This is consistent with a handoff remaining active after macOS
+returned the pointer. The logs do not identify the keystroke or show
+whether the firmware received a usable position at the time of the failure.
+
+While a handoff is active, `do_screen_switch` suppresses edge switching.
+New trackball reports can invalidate a position before `pointer_return_task`
+applies it. In a paired simulation, continuous rightward movement timed this
+way kept A selected even at the right edge. A 180 ms pause followed by
+another push switched to B. In a separate run F24 switched immediately
+and cancelled the handoff. These are possible explanations and recovery
+steps. The incident's exact cause remains open.
+
+If it recurs, note the return device and whether a pause helps. On A check
+`pmset -g assertions` for `DeskHop Universal Control` before the shortcut.
+Compare the last position reply, the next physical input and the selected
+output. Also check for zoom assist, gaming mode and a held mouse button.
+
+### Remaining physical checks
+
+Verify scrolling and clicking on the
+left Mac, the first Sofle right-click after repositioning with a trackpad,
+both wired edge switches, Layer 3 + S, Command-scroll zoom and returning
+when the left Mac is unavailable. Check B's Jitter and an actual 30-minute
+idle interval on this setup.
 
 ## Firmware baseline: v0.130 (2026-12-14)
 
@@ -22,9 +200,9 @@ alone is v0.128. The tag excludes the experimental Zig updater changes and
 untracked duplicate files. See [reproduction instructions](#reproducing-v0130)
 for the build flags and exact image hashes.
 
-**Mac A companion, tracked separately:** the installed DeskHop Clipboard
-0.1.0 (build 1) has serial discovery and now expects firmware `0.131`. The signed
-app matches the local build bundle. The matching distribution is
+**Previous Mac A companion:** DeskHop Clipboard 0.1.0 (build 1) had serial
+discovery and was set to firmware `0.131`. The signed app matched the local
+build bundle. The matching distribution is
 `build/clipboard-app/DeskHop-Clipboard-0.1.0.zip` (SHA-256
 `12fbb41b354d1e380750d4ba1787adf5e8ba8713b078e1957d0389ef36542c19`).
 The firmware archive did not capture the Swift sources. Do not use the
@@ -1531,8 +1709,9 @@ has `ENFORCE_PORTS=0`, so it can parse HID devices on either side, including the
 Sofle's composite keyboard-and-mouse interfaces. From v0.131 the bootloader
 letters identify physical Picos even if the keyboard is connected to B.
 
-The monitors are logically arranged B on the left and A on the right. Moving off
-B's right edge should select A; moving off A's left edge should select B.
+The firmware defaults place B left of A. The December 14 saved configuration
+reverses those positions. Moving off A's right edge selects B and moving off
+B's left edge selects A. A's left edge is free for Universal Control.
 
 Board role is auto-probed from the isolator wiring at boot, rather than compiled
 into separate A and B images. The same DeskHop UF2 is used for both Picos.
@@ -1965,7 +2144,8 @@ Settings that matter for this installation after a config wipe:
 
 - Output A operating system: macOS.
 - Output B operating system: macOS.
-- Screen positions: B left, A right.
+- Set A to the left of B. Give A one local screen. The Universal Control
+  Mac sits beyond A's left edge and does not count as a DeskHop screen.
 - `KBD LED as Indicator`: enabled.
 - `Auto-start Jitter on both outputs`: enabled for hands-off keep-awake.
 - `Only If Inactive`: disabled on both outputs in the last reported profile.
@@ -2224,6 +2404,8 @@ After QMK flashing, test:
 | Trackball is dead immediately after a one-sided flash | Peer did not complete propagation or cannot parse the new UART messages | Keep both powered for at least 30 seconds; then explicitly flash B if still stale. Avoid interrupting a current partial repair. |
 | Trackball causes B to watchdog/restart continuously | Old HID parser overflows on the Gameball's large vendor report count | Use v0.84+ / commit `3f25461` or newer on both Picos. |
 | Keyboard right-click jumps to upper-right | Full absolute report carried stale coordinates | Ensure both Picos contain pointer sync and `MOUSE_NONMOTION_MSG` (v0.82+); let propagation settle or flash the peer explicitly. |
+| Pointer jumps on return from the left Mac's trackpad | Universal Control logged two cursor relocations 258 ms apart | See [left trackpad pointer jump](#left-trackpad-pointer-jump) for the test and when to revisit it. |
+| Right edge fails to switch from A to B after Universal Control | DeskHop may still be waiting for a stable return position | Pause briefly with buttons up, push right again or use Layer 3 + S. See [missed switch from A to B](#missed-switch-from-a-to-b). |
 | Keyboard right-click works on A but B's Karabiner EventViewer sees nothing | B is running firmware too old to understand the position-neutral message | Let propagation settle or explicitly update B; do not change the QMK mapping first. |
 | Physical trackball right-click works on both, keyboard right-click does not | Same cross-Pico composite-button path as above | Verify both DeskHop versions and UART propagation. `Force Mouse Boot Mode` is unrelated. |
 | Pointer snaps to a corner when alternating pointing devices or immediately switches back | Peer has stale X/Y or lacks PR #357 | Install `c68078f` or newer on both Picos. |
@@ -2350,6 +2532,7 @@ Retro Mechanical Keyboard remain a candidate for that future fix.
 | --- | --- |
 | DeskHop hotkeys and keyboard routing | `src/keyboard.c`, `src/handlers.c` |
 | Mouse coordinates, switching, non-motion transport | `src/mouse.c`, `src/handlers.c` |
+| Universal Control and trackpad return | `src/pointer_return.c`, `src/clipboard_cdc.c`, `macos/DeskHopClipboard/Sources/ClipboardCore/PointerReturn.swift` |
 | macOS zoom assist | `src/zoom.c`, `src/zoom_tracker.c`, `src/include/zoom_tracker.h` |
 | Keep-awake policy | `src/tasks.c`, `src/screensaver_policy.c`, `src/include/screensaver_policy.h` |
 | LED state/focus | `src/led.c`, `src/usb.c` |

@@ -76,6 +76,7 @@ enum packet_type_e {
     CONFIG_CONFIRM_ACK_VALUE_MSG = 61,
     CLIPBOARD_MSG = 62,
     LED_ACTIVITY_MSG = 63,  // Little-endian age in microseconds of a local physical input edge
+    MOUSE_DELTA_MSG = 64,   // Opt-in: the selected Pico owns integration and edge decisions
 };
 
 typedef enum {

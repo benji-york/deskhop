@@ -35,7 +35,8 @@ help:
 helper-app:
 	$(PYTHON) scripts/build_clipboard_app.py --identity "$(HELPER_SIGN_IDENTITY)"
 install-helper-app: helper-app
-	xcrun swift -module-cache-path build/clipboard-module-cache macos/DeskHopClipboard/Tools/install.swift "build/clipboard-app/DeskHop Clipboard.app" "$(HELPER_INSTALL_DIR)"
+	version=$$(plutil -extract CFBundleShortVersionString raw macos/DeskHopClipboard/Resources/Info.plist) && \
+	xcrun swift -module-cache-path build/clipboard-module-cache macos/DeskHopClipboard/Tools/install.swift "build/clipboard-app/DeskHop-Clipboard-$$version.zip" "$(HELPER_INSTALL_DIR)"
 test:
 	$(PYTHON) tests/run.py "$(TEST_TIER)"
 test-updater:

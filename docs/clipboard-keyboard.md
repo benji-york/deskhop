@@ -100,8 +100,8 @@ installation, signing/notarization and offline fixture preview instructions.
 
 Connection status, Pause/Resume and Quit are available from the menu bar.
 **Pause and wait for serial-port release before diagnostics, configuration or
-an upgrade.** Resume afterward with the exact new firmware build. At most three
-reconnect attempts use the same port, fresh sessions and repeated identity checks.
+an upgrade.** Resume afterward with the exact new firmware build. The native app
+rediscovers the saved board on reconnect and starts a fresh verified session.
 Wrong identity/protocol/build stops immediately. Clipboard reads occur only for
 fresh correlated requests, never at launch/reconnect or on focus switches.
 Pausing/restarting a destination-only helper does not cancel the incoming
@@ -111,7 +111,7 @@ Launch at login is an explicit option using `SMAppService.mainApp`; it is never
 enabled by building or starting the app. Pending macOS approval is shown. The app
 must be in Applications before enabling it. There is no root daemon or handwritten
 LaunchAgent. Pause persists across launches; explicit Connect enables resumption
-on later launches. Only connection settings and that preference are persisted.
+on later launches. The app also persists the optional Universal Control setting.
 
 The app and its short-lived Swift reader disable core dumps and avoid payload
 logs/display. Owned mutable text/frame buffers are cleared. AppKit can materialize
@@ -148,6 +148,30 @@ preflight local boot and session. Revision DHC2 rejects old DHC1 helpers.
 | 3 DATA | helper → source | nonce u64, exact offset u16, count u8, 1–40 data bytes |
 | 4 END | helper → source | nonce u64 |
 | 5 PING | helper → source | helper session u64 |
+| 6 Enable pointer return | helper → local Pico | helper session u64 |
+| 7 Pointer query or status | local Pico → helper | local boot u64, helper session u64, excursion u32, query u32, flags u8 |
+| 8 Report local position | helper → local Pico | helper session u64, excursion u32, query u32, X u16, Y u16 |
+
+Firmware 0.133 adds the [optional pointer exchange](../macos/DeskHopClipboard/README.md#universal-control).
+An opted-in helper sends 6 once after HELLO. Other sessions keep the existing
+protocol. While the local Pico owns a left-edge handoff, it can send 7 every
+30 ms after a 60 ms initial delay. Clipboard frames take priority. A reply
+requires a stable local position, X in 1–32767 and Y in 0–32767. Only the
+latest outstanding query of the active excursion can seed the accumulator.
+Both IDs are nonzero and query numbers increase across trips in a session.
+Outdated answers expire after 30 ms or on new physical input. The firmware
+keeps refreshing the position until a DeskHop event arrives within 45 ms of
+a valid observation. A reply alone never produces a USB input event, switches
+outputs, reads text or renews the PING lease.
+
+In frame 7, bit 0 of byte 32 requests a local display sleep assertion.
+Bit 1 marks a status-only frame during a button hold. It advances the
+sequence but never permits a position reply. All other bits are reserved
+and must be zero. The firmware evaluates the configured keep-awake mode and
+real-input timeout on the same core as Jitter. The helper refreshes the
+macOS assertion at most once every two seconds. A cleared bit, session exit
+or a gap of 350 ms without a fresh valid request ends the lease. A five-second
+OS timeout also releases the assertion if the worker stalls.
 
 Statuses: 0 supported text, 1 empty, 2 non-text, 3 oversize, 4 unsupported,
 5 unavailable. Negative BEGIN has zero length/CRC and no DATA/END. Successful

@@ -7,6 +7,7 @@ extension CoreTests {
         var pair: [Int32] = [-1, -1]
         XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair), 0)
         let token = Cancellation(), transport = SerialTransport(fixtureFD: pair[0], cancellation: token)
+        XCTAssertTrue(fcntl(pair[0], F_GETFD) & FD_CLOEXEC != 0)
         defer { transport.close(); Darwin.close(pair[1]) }
         let incoming = Array("fixture".utf8)
         XCTAssertEqual(incoming.withUnsafeBytes { Darwin.write(pair[1], $0.baseAddress!, $0.count) }, incoming.count)
@@ -34,48 +35,33 @@ extension CoreTests {
     }
     func testControllerPauseResumeClosesAndRenewsSessionWithoutRead() throws {
         let reader = FixtureReader(); var transports: [FakeTransport] = [], helpers: [String] = []
-        let c = ConnectionController(reader: reader) { configuration, token in
-            XCTAssertEqual(configuration, config)
-            let t = FakeTransport()
-            t.input = Array("\r\nDeskHop diagnostic console. Type help.\r\ndeskhop> ".utf8)
-            t.whenRead = { if t.input.isEmpty { Thread.sleep(forTimeInterval: 0.005) } }
-            t.onWrite = { data in
-                if data.count == 64 { return }
-                let command = String(decoding: data, as: UTF8.self)
-                if command == "status\n" { t.input += Array(status().utf8) }
-                else if command.hasPrefix("clipboard ") {
-                    let session = String(command.dropFirst(10).dropLast()); helpers.append(session)
-                    let h = Wire.frame(0); h.put(1, at: 8); h.put(UInt64(session, radix: 16)!, at: 16)
-                    t.input += Array((command.dropLast() + "\r\n").utf8) + Array(h.readView())
-                }
-            }
+        let c = ConnectionController(reader: reader, enumerate: { [candidate()] }) { _, configuration, _ in
+            XCTAssertEqual(configuration.boardID, config.boardID)
+            XCTAssertEqual(configuration.port, config.port)
+            let t = diagnosticFixture(status(build: configuration.build)) { helpers.append($0) }
+            t.whenRead = { [weak t] in if t?.input.isEmpty == true { Thread.sleep(forTimeInterval: 0.005) } }
             transports.append(t); return t
         }
-        for _ in 0..<2 {
+        for (build, optIn, single, expected) in [("0.115", false, true, false), ("0.132", true, true, false),
+                                                ("0.133", false, true, false), ("0.133", true, false, false),
+                                                ("0.133", true, true, true), ("0.134", true, true, true)] {
             var stopped = false
-            c.onState = { if $0 == .connected { c.stop { stopped = true } } }
-            c.start(config)
+            c.singleDisplay = { single }
+            c.onState = { if $0 == (single ? .connected : .clipboardOnly) { c.stop { stopped = true } } }
+            var settings = config; settings.build = build
+            if optIn { c.start(settings, universalControl: true) } else { c.start(settings) }
             let deadline = uptime() + 3
             while !stopped && uptime() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
             XCTAssertTrue(stopped); XCTAssertFalse(c.running)
-        }
-        XCTAssertEqual(transports.count, 2); XCTAssertTrue(transports.allSatisfy { $0.closes == 1 })
-        XCTAssertEqual(reader.calls, 0); XCTAssertEqual(helpers.count, 2); XCTAssertTrue(helpers[0] != helpers[1])
-    }
-    func testControllerBoundedReconnectAndIdentityFailureNoRetry() {
-        for wrongIdentity in [false, true] {
-            var calls = 0, finished = false
-            let c = ConnectionController(reader: FixtureReader()) { _, _ in
-                calls += 1
-                if !wrongIdentity { throw HelperError.io }
-                let t = FakeTransport(); t.input = Array(("\r\nDeskHop diagnostic console. Type help.\r\ndeskhop> " + status("FFFFFFFFFFFFFFFF")).utf8)
-                return t
+            let offers = transports.last!.writes.filter { $0.count == 64 && $0[4] == 6 }
+            XCTAssertEqual(offers.count, expected ? 1 : 0)
+            if let offer = offers.first {
+                let b = bytes(offer)
+                try Wire.header(b, opcode: 6, used: 8)
+                XCTAssertEqual(b.get(8), UInt64(helpers.last!, radix: 16)!)
             }
-            c.onState = { if case .failed = $0 { finished = true } }
-            c.start(config)
-            let deadline = uptime() + 5
-            while !finished && uptime() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
-            XCTAssertTrue(finished); XCTAssertEqual(calls, wrongIdentity ? 1 : 4); XCTAssertFalse(c.running)
         }
+        XCTAssertEqual(transports.count, 6); XCTAssertTrue(transports.allSatisfy { $0.closes == 1 })
+        XCTAssertEqual(reader.calls, 0); XCTAssertEqual(Set(helpers).count, 6)
     }
 }

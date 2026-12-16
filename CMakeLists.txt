@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.6)
 ## Version Configuration.
 ## Define e.g. 0.72 as major 0 and minor 72
 set(VERSION_MAJOR 0)
-set(VERSION_MINOR 132)
+set(VERSION_MINOR 133)
 
 ## Release Type Selection
 option(DH_DEBUG "Build a debug version" OFF)
@@ -68,6 +68,7 @@ set(COMMON_SOURCES
   ${SRC_DIR}/clipboard.c
   ${SRC_DIR}/clipboard_state.c
   ${SRC_DIR}/clipboard_cdc.c
+  ${SRC_DIR}/pointer_return.c
   ${SRC_DIR}/maintenance.c
   ${SRC_DIR}/peer_status.c
   ${SRC_DIR}/diagnostic_peer.c
@@ -112,13 +113,17 @@ set(COMMON_SOURCES
   ${PICO_TINYUSB_PATH}/src/portable/raspberrypi/pio_usb/hcd_pio_usb.c
 )
 
+# Keep motion optimized without -O3 duplicating the mouse integration and
+# button scans in RAM. Preserve the linker's full 16 KiB queue/heap reserve.
+set_source_files_properties(${SRC_DIR}/mouse.c PROPERTIES COMPILE_OPTIONS "-O2")
+
 # These bounded control paths run at human/serial rates. Size optimization
 # preserves scarce copy-to-RAM space without changing latency-critical HID.
 set_source_files_properties(${SRC_DIR}/clipboard.c ${SRC_DIR}/clipboard_state.c
   ${SRC_DIR}/clipboard_cdc.c ${SRC_DIR}/console.c ${SRC_DIR}/failsafe.c
   ${SRC_DIR}/crash_record.c ${SRC_DIR}/diagnostic_crash.c
-  ${SRC_DIR}/test_rig.c
-  ${SRC_DIR}/setup.c ${SRC_DIR}/led.c
+  ${SRC_DIR}/test_rig.c ${SRC_DIR}/pointer_return.c
+  ${SRC_DIR}/setup.c ${SRC_DIR}/hid_parser.c ${SRC_DIR}/led.c
   ${SRC_DIR}/history.c ${SRC_DIR}/diagnostic_history.c ${SRC_DIR}/diagnostic_peer_history.c
   ${SRC_DIR}/diagnostic_peer.c ${SRC_DIR}/diagnostic_runtime.c ${SRC_DIR}/peer_observation.c
   ${SRC_DIR}/diagnostic_verify.c ${SRC_DIR}/diagnostic_transport.c

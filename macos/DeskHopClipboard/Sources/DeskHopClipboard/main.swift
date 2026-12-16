@@ -31,6 +31,7 @@ final class AppModel: ObservableObject {
     @Published var port = ""
     @Published var boardID = ""
     @Published var build = "0.115"
+    @Published var universalControl = false
     @Published var state: ConnectionState = .paused
     @Published var loginState: LoginState = .disabled
     @Published var notice = ""
@@ -38,19 +39,26 @@ final class AppModel: ObservableObject {
     private let login: LoginService = fixtureMode ? PreviewLogin() : SystemLogin()
     private var controller: ConnectionController?
     private let defaults: UserDefaults? = fixtureMode ? nil : .standard
-    var running: Bool { fixtureMode ? state == .connected : controller?.running == true }
+    var connected: Bool { state == .connected || state == .clipboardOnly }
+    var running: Bool { fixtureMode ? connected : controller?.running == true }
+    var configured: Bool { (try? configuration.validate()) != nil }
     var status: String { state.label }
+    var configuration: Configuration { Configuration(port: port, boardID: boardID, build: build) }
     init() {
         if fixtureMode {
-            port = "/dev/cu.usbmodem-DEMO"; boardID = "0123456789ABCDEF"
+            port = "/dev/cu.usbmodem-DEMO"; boardID = "0123456789ABCDEF"; build = "0.133"
             notice = "Fixture preview — no serial, clipboard or login-item access."
         } else {
             port = defaults?.string(forKey: "port") ?? ""
             boardID = defaults?.string(forKey: "boardID") ?? ""
             build = defaults?.string(forKey: "build") ?? "0.115"
+            universalControl = defaults?.bool(forKey: "universalControl") ?? false
             let reader = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/DeskHopClipboardReader")
             controller = ConnectionController(reader: NativeTextReader(executable: reader))
             controller?.onState = { [weak self] in self?.state = $0; self?.changed?() }
+            controller?.onPort = { [weak self] in
+                self?.port = $0; self?.defaults?.set($0, forKey: "port")
+            }
         }
         refreshLogin()
     }
@@ -58,12 +66,15 @@ final class AppModel: ObservableObject {
         if defaults?.bool(forKey: "resumeOnLaunch") == true { connect() }
     }
     func connect() {
-        do { try Configuration(port: port, boardID: boardID, build: build).validate() }
+        let settings = configuration
+        do { try settings.validate() }
         catch { state = .failed(.configuration); changed?(); return }
         if fixtureMode { state = .connected; changed?(); return }
+        universalControl = universalControl && settings.supportsUniversalControl
         defaults?.set(port, forKey: "port"); defaults?.set(boardID.uppercased(), forKey: "boardID"); defaults?.set(build, forKey: "build")
+        defaults?.set(universalControl, forKey: "universalControl")
         defaults?.set(true, forKey: "resumeOnLaunch")
-        controller?.start(Configuration(port: port, boardID: boardID, build: build))
+        controller?.start(settings, universalControl: universalControl)
     }
     func pause() {
         if fixtureMode { state = .paused; changed?(); return }
@@ -92,7 +103,7 @@ final class AppModel: ObservableObject {
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 Image(systemName: "keyboard.badge.ellipsis").font(.system(size: 30)).foregroundStyle(.blue)
                 VStack(alignment: .leading, spacing: 3) {
@@ -100,15 +111,26 @@ struct SettingsView: View {
                     Text("Share this Mac’s text with the other Mac").foregroundStyle(.secondary)
                 }
             }
-            Label(model.status, systemImage: model.state == .connected ? "checkmark.circle.fill" : "pause.circle")
-                .font(.callout).foregroundStyle(model.state == .connected ? Color.green : Color.secondary)
+            Label(model.status, systemImage: model.connected ? "checkmark.circle.fill" : "pause.circle")
+                .font(.callout).foregroundStyle(model.connected ? Color.green : Color.secondary)
                 .accessibilityIdentifier("connection-status")
             GroupBox("Connect to this Mac’s DeskHop") {
                 Grid(alignment: .leading, verticalSpacing: 10) {
-                    GridRow { Text("Serial port"); TextField("/dev/cu.usbmodem…", text: $model.port).accessibilityIdentifier("serial-port") }
+                    GridRow { Text("Port hint (optional)"); TextField("Found automatically", text: $model.port).accessibilityIdentifier("serial-port") }
                     GridRow { Text("Local board ID"); TextField("16 hexadecimal characters", text: $model.boardID).accessibilityIdentifier("board-id") }
                     GridRow { Text("Firmware version"); TextField("0.115", text: $model.build).accessibilityIdentifier("firmware-version") }
                 }.textFieldStyle(.roundedBorder).padding(8).disabled(model.running)
+            }
+            Text("DeskHop finds the saved board after USB port changes. Pause to edit settings.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Use Universal Control at the left edge", isOn: Binding(
+                    get: { model.configuration.supportsUniversalControl && model.universalControl },
+                    set: { model.universalControl = $0 }
+                )).toggleStyle(.checkbox).accessibilityIdentifier("universal-control")
+                    .disabled(model.running || !model.configuration.supportsUniversalControl)
+                Text("This app reports where the pointer returns and follows DeskHop’s keep-awake timer without moving the pointer. Requires one local display and firmware 0.133 or later.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 Button(model.running ? "Pause & release serial port" : "Connect / Resume") {
@@ -140,7 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.button?.image = NSImage(systemSymbolName: "keyboard", accessibilityDescription: "DeskHop Clipboard")
         model.changed = { [weak self] in self?.refreshMenu() }
         refreshMenu()
-        if fixtureMode || model.port.isEmpty { settings() }
+        if fixtureMode || !model.configured { settings() }
         model.autoStartIfRequested()
     }
     func refreshMenu() {
@@ -161,7 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.menu = menu; item.button?.toolTip = "DeskHop Clipboard — \(model.status)"
     }
     func menuWillOpen(_ menu: NSMenu) { model.refreshLogin() }
-    @objc func toggle() { if model.running { model.pause() } else if model.port.isEmpty { settings() } else { model.connect() } }
+    @objc func toggle() { if model.running { model.pause() } else if !model.configured { settings() } else { model.connect() } }
     @objc func toggleLogin() { model.setLogin(!(model.loginState == .enabled || model.loginState == .approvalRequired)); if !model.notice.isEmpty { settings() } }
     @objc func loginSettings() { model.openLoginSettings() }
     @objc func settings() {

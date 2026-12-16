@@ -222,7 +222,9 @@ static void refresh_local_mouse_buttons(hid_interface_t *changed, device_t *stat
 }
 
 static void publish_mouse_buttons(device_t *state, bool detached) {
-    uint8_t data[] = {state->local_mouse_buttons, detached};
+    /* Older peers ignore this formerly zero padding byte. A set bit asks
+       for raw motion on our output, including before and after a trip. */
+    uint8_t data[] = {state->local_mouse_buttons, detached, state->pointer_return.route_here};
     if (detached)
         queue_packet_blocking(data, MOUSE_BUTTONS_SYNC_MSG, sizeof(data));
     else
@@ -243,6 +245,7 @@ void mouse_interface_removed(hid_interface_t *iface, device_t *state) {
         return;
     publish_mouse_buttons(state, true);
     if (CURRENT_BOARD_IS_ACTIVE_OUTPUT) {
+        pointer_return_input(state, 0, before);
         bool relative = mouse_uses_relative_mode(state);
         mouse_report_t report = {.buttons = combined_mouse_buttons(state),
             .x = relative ? 0 : state->pointer_x, .y = relative ? 0 : state->pointer_y,
@@ -474,7 +477,8 @@ void do_screen_switch(device_t *state, int direction) {
     /* Zoom assist uses relative reports so macOS can keep panning a zoomed
        viewport at the physical screen edge. Pointer-based switching must stay
        disabled until the user deliberately zooms all the way back out. */
-    if (state->switch_lock || state->gaming_mode || zoom_assist_is_active(state))
+    if (state->switch_lock || state->gaming_mode || state->pointer_return.active
+        || zoom_assist_is_active(state))
         return;
 
     /* We want to jump in the direction of the other computer */
@@ -581,6 +585,29 @@ static bool mouse_report_complete(const uint8_t *raw_report, int len, const hid_
     return found;
 }
 
+static void route_mouse_values(device_t *state, mouse_values_t values, uint8_t previous_buttons);
+
+/* When opted in, keep integration, handoff and return on one Pico. The
+ * trackball is normally on B and the Mac reporting its real cursor is on A.
+ * No mode-change packet has to race the next report in the other direction. */
+void handle_mouse_delta_msg(uart_packet_t *packet, device_t *state) {
+    mouse_report_t motion;
+    memcpy(&motion, packet->data, sizeof(motion));
+    if (motion.mode != RELATIVE || (!motion.x && !motion.y))
+        return;
+    uint8_t before = combined_mouse_buttons(state);
+    if (state->peer_mouse_buttons != motion.buttons)
+        clipboard_remote_input(state);
+    state->peer_mouse_buttons = motion.buttons;
+    state->mouse_buttons = combined_mouse_buttons(state);
+    if (!CURRENT_BOARD_IS_ACTIVE_OUTPUT)
+        return;
+    record_remote_activity(state, BOARD_ROLE);
+    mouse_values_t values = {.move_x = motion.x, .move_y = motion.y,
+        .wheel = motion.wheel, .pan = motion.pan, .buttons = motion.buttons};
+    route_mouse_values(state, values, before);
+}
+
 void process_mouse_report(uint8_t *raw_report, int len, uint8_t itf, hid_interface_t *iface) {
     mouse_values_t values = {0};
     device_t *state = &global_state;
@@ -615,6 +642,7 @@ void process_mouse_report(uint8_t *raw_report, int len, uint8_t itf, hid_interfa
         return;
     }
 
+    uint8_t previous_buttons = combined_mouse_buttons(state);
     uint8_t previous_local = state->local_mouse_buttons;
     iface->mouse_buttons = (uint8_t)values.buttons;
     refresh_local_mouse_buttons(iface, state);
@@ -627,6 +655,17 @@ void process_mouse_report(uint8_t *raw_report, int len, uint8_t itf, hid_interfa
     record_led_input(state);
     record_local_activity(state, state->active_output);
 
+    if (!CURRENT_BOARD_IS_ACTIVE_OUTPUT && state->pointer_return.peer_routes
+        && (values.move_x || values.move_y)) {
+        mouse_report_t motion = {.buttons = values.buttons, .mode = RELATIVE,
+            .x = values.move_x, .y = values.move_y, .wheel = values.wheel, .pan = values.pan};
+        queue_packet((uint8_t *)&motion, MOUSE_DELTA_MSG, sizeof(motion));
+        return;
+    }
+    route_mouse_values(state, values, previous_buttons);
+}
+
+static void route_mouse_values(device_t *state, mouse_values_t values, uint8_t previous_buttons) {
     /* Command-scroll is macOS's built-in accessibility zoom gesture. Observe
        it before constructing this mouse report so the activating wheel event
        itself is emitted through the relative helper interface. */
@@ -637,6 +676,8 @@ void process_mouse_report(uint8_t *raw_report, int len, uint8_t itf, hid_interfa
         state->zoom_activation_pending[state->active_output] = true;
 
     bool position_changed = values.move_x != 0 || values.move_y != 0;
+    if (CURRENT_BOARD_IS_ACTIVE_OUTPUT)
+        pointer_return_input(state, values.move_x, previous_buttons);
 
     /* Calculate and update mouse pointer movement. */
     enum screen_pos_e switch_direction = update_mouse_position(state, &values);

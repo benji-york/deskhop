@@ -43,7 +43,8 @@ bool zoom_assist_is_active(const device_t *state) {
 }
 
 bool mouse_uses_relative_mode(const device_t *state) {
-    return state->relative_mouse || state->gaming_mode || zoom_assist_is_active(state);
+    return state->relative_mouse || state->gaming_mode || state->pointer_return.active
+        || zoom_assist_is_active(state);
 }
 
 bool is_macos_zoom_scroll(const device_t *state, int32_t wheel) {

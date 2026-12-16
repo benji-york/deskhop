@@ -35,6 +35,7 @@ void packet_receiver_task(device_t *);
 void process_hid_queue_task(device_t *);
 void process_kbd_queue_task(device_t *);
 void process_mouse_queue_task(device_t *);
+void pointer_return_task(device_t *);
 void process_uart_tx_task(device_t *);
 void screensaver_task(device_t *);
 void usb_device_task(device_t *);

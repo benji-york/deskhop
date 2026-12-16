@@ -39,9 +39,21 @@ func verify(_ app: URL) throws {
 
 func install() throws {
     guard CommandLine.arguments.count == 3 else {
-        throw InstallError("Usage: install.swift SOURCE_APP INSTALL_DIRECTORY")
+        throw InstallError("Usage: install.swift SOURCE_APP_OR_ZIP INSTALL_DIRECTORY")
     }
-    let source = URL(fileURLWithPath: CommandLine.arguments[1]).standardizedFileURL
+    let input = URL(fileURLWithPath: CommandLine.arguments[1]).standardizedFileURL
+    // File Provider can add Finder metadata to a loose bundle in Documents.
+    // Use the locally packaged ZIP and verify its unmodified contents.
+    let scratch = files.temporaryDirectory.appendingPathComponent("deskhop-source-\(UUID().uuidString)")
+    let archived = input.pathExtension == "zip"
+    let source = archived ? scratch.appendingPathComponent("DeskHop Clipboard/DeskHop Clipboard.app") : input
+    if archived {
+        try files.createDirectory(at: scratch, withIntermediateDirectories: false)
+    }
+    defer { if archived { try? files.removeItem(at: scratch) } }
+    if archived {
+        try run("/usr/bin/ditto", ["-x", "-k", input.path, scratch.path])
+    }
     let directory = URL(fileURLWithPath: (CommandLine.arguments[2] as NSString).expandingTildeInPath).standardizedFileURL
     let destination = directory.appendingPathComponent("DeskHop Clipboard.app")
     let sourcePath = source.resolvingSymlinksInPath().path

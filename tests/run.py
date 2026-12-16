@@ -90,6 +90,8 @@ def main():
     sys.path.insert(0,str(ROOT/'tests/sim'))
     from build import build
     build(BUILD/'sim/node.so')
+    run('Universal Control left edge and pointer return',
+        [sys.executable,'tests/sim/test_pointer_return.py','--library',BUILD/'sim/node.so'])
     run('clipboard clock ordering across the firmware lock',
         [sys.executable,'tests/sim/test_clipboard_lock_clock.py','--library',BUILD/'sim/node.so'])
     run('clipboard bulk pacing with a slower receiver',

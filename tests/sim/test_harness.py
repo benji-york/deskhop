@@ -85,12 +85,13 @@ def main():
         for name,core in [('process_mouse_queue_task',0),('process_uart_tx_task',0),
                           ('diagnostic_console_task',0),('usb_host_task',1),
                           ('packet_receiver_task',1),('heartbeat_output_task',1),
-                          ('diagnostic_peer_status_task',1),('keyboard_sync_task',1)]:
+                          ('diagnostic_peer_status_task',1),('keyboard_sync_task',1),
+                          ('pointer_return_task',1)]:
             task=s.task_id(0,name)
             assert s.nodes[0].sim_task_name(task).decode('ascii')==name
             assert s.nodes[0].sim_task_core(task)==core
         assert sum(s.nodes[0].sim_task_core(task) == 1
-                   for task in range(s.nodes[0].sim_task_count())) == 10
+                   for task in range(s.nodes[0].sim_task_count())) == 11
         s.do(0,'task','diagnostic_console_task')
         assert s.steps[-1]['args']==['diagnostic_console_task']
         assert not s.trace # CDC is disabled at this simulator boundary.

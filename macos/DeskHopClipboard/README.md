@@ -23,7 +23,12 @@ checks the signature/bundle/architectures, tests only the reader's `--fixture`
 mode, and creates:
 
 * `build/clipboard-app/DeskHop Clipboard.app`
-* `build/clipboard-app/DeskHop-Clipboard-0.1.0.zip`, including `INSTALL.txt`
+* `build/clipboard-app/DeskHop-Clipboard-0.2.0.zip`, including `INSTALL.txt`
+
+Use the ZIP or the install target if the project lives in a synced Documents
+folder. File Provider can add Finder metadata to the loose app there and break
+strict signature verification. The installer expands the ZIP in a private
+temporary directory and verifies both the source and staged app.
 
 To build and install in your user's Applications folder:
 
@@ -69,15 +74,39 @@ signed/notarized release have different acceptance paths. See Apple's
 After firmware deployment, run `make install-helper-app`, or drag the packaged
 app into `/Applications` or your user's `~/Applications`, then open it on each
 Mac that should supply text. The first launch is paused
-and displays settings. Enter the verified local `/dev/cu.*` serial port, physical
-16-hex-digit board ID and exact installed firmware version (0.115 or later).
-Choose **Connect / Resume**. Port discovery does not silently select a device.
-The connection opens only that port exclusively, checks the strict diagnostic
-identity/build and a fresh binary session before listening for requests.
+and displays settings. Enter the verified local physical 16-hex-digit board ID
+and exact installed firmware version (0.115 or later). The serial-port hint is
+optional. Choose **Connect / Resume**. The saved board ID identifies the device
+even if its USB port name changes. Existing settings work even when their
+saved port has disappeared. A successful connection updates that hint.
+
+Discovery reads macOS IOKit metadata before opening anything. It requires the
+normal-mode DeskHop VID/PID `1209:c000`, product `DeskHop Switch`, the saved
+physical ID in the USB serial descriptor, and the normal CDC data interface
+(class 10, interface 3). It never probes other serial devices or other DeskHop
+board IDs, even if the saved path points to one. Configuration mode
+(`2e8a:107c`) is detected without opening its console; ROM bootloader devices
+are excluded. Missing USB metadata blocks the connection. Two attachments
+claiming the same identity also block it, even if one matches the port hint.
+
+The chosen attachment is rechecked before and after acquiring the port, with
+registry IDs and device-node identity checks to detect path reuse. The helper
+checks for existing callout **and** dial-in owners before opening and again after
+`TIOCEXCL`, before changing termios, flushing input or toggling DTR. An occupied
+port is left to its owner. Descriptors are close-on-exec. These are unprivileged
+macOS ownership checks. Privileged tools can bypass OS exclusivity.
+Continue to Pause before maintenance.
+
+Only then does the bounded diagnostic handshake send `status`. The exact
+greeting, full status grammar, **local** board ID, both reported builds, idle
+update state and boot session must validate before sending `clipboard` to start
+a fresh binary session. The binary hello must match both boot and helper session
+IDs. USB metadata alone never authorizes clipboard service. Identity checks are
+not cryptographic authentication against a malicious USB device.
 
 Copy on either Mac with a connected helper, select the other Mac in DeskHop,
 and press/release the proposed Sofle
-**Layer 3 V / bare F23** shortcut. Nothing is read until a fresh request arrives.
+**Layer 3 V / bare F23** shortcut. Only a fresh request reads the clipboard.
 The helper converts common smart quotes to ASCII quotes, hyphens/dashes/minus
 to `-`, nonbreaking spaces to spaces, ellipses to `...`, and CR/CRLF to LF.
 The source clipboard stays unchanged. The entire converted value must be
@@ -97,10 +126,24 @@ The menu and settings expose connection status, **Pause & release serial port**,
 **Connect / Resume**, **Launch at login**, and Quit. Pause closes the exclusive
 serial descriptor before reporting “serial port released”; Quit waits for the
 same cleanup. Pause before diagnostics, configuration or the updater, then
-resume with the new exact build afterward. A disconnected transport gets at most
-three reconnect attempts, one second apart, using the same port and fresh
-sessions. Identity/protocol errors stop immediately. Restarted destination sessions require
-a new identity handshake. No old clipboard response is retried.
+resume with the new exact build afterward. While resumed, disconnection or a
+missing board triggers fresh discovery with delays of 1, 2, 4, 8, 16, then 30
+seconds, capped at 30 seconds for as long as the board is absent. Busy ports,
+configuration mode, maintenance and unavailable discovery have a minimum
+five-second delay. Waiting uses a cancellable condition.
+A successful fresh handshake resets the backoff. This covers unplug/replug,
+hub/USB path changes and returning from configuration mode without restarting
+the helper. Restarted destination sessions also require a new identity
+handshake. No old clipboard response is retried.
+
+Status distinguishes a missing board, other attached board IDs, an occupied
+port, configuration mode, denied access, duplicate identities, a wrong local
+identity, an incompatible build and malformed/stale protocol data. Missing/busy
+and mode states retry automatically. Duplicate identities, wrong identity,
+incompatible firmware, invalid protocol and permission errors stop the connection.
+Correct the device settings and choose **Connect / Resume**. Pause stops discovery
+and retries until Resume. Settings remain editable
+after Pause or a terminal error. Launch at login is independent of discovery.
 
 **Launch at login** changes only through an explicit user action and uses
 [`SMAppService.mainApp`](https://developer.apple.com/documentation/servicemanagement/smappservice/mainapp),
@@ -113,8 +156,63 @@ handwritten LaunchAgent, privileged helper or privileged operation is used.
 An explicit Connect choice is remembered for later app launches; an explicit
 Pause is also remembered, so login startup does not undo Pause. Quit releases
 the port but retains the chosen resume preference for the next launch. Uncheck
-Launch at login before removing the app. Only port, board ID, expected version
-and the resume preference are stored in UserDefaults, never clipboard text.
+Launch at login before removing the app. UserDefaults stores the port, board ID,
+expected version, Universal Control choice and resume preference.
+
+## Universal Control
+
+For a Universal Control Mac on the left, this Mac in the center and a wired
+DeskHop computer on the right, use firmware 0.133 or later on both Picos.
+The center Mac needs one active local display. Set its DeskHop output to
+macOS, left, one screen. Leave the screen count at one even when the neighbor
+is connected. Only the center Mac needs the helper for this feature.
+
+1. In Settings, pause the connection and enter the installed firmware version.
+2. Select **Use Universal Control at the left edge**, then **Connect / Resume**.
+   The option defaults to off. With multiple displays at connection time the
+   helper keeps clipboard sharing available and skips the pointer feature.
+3. With gaming mode and zoom off, roll to the left edge and continue left
+   with no button held. On a first connection, follow
+   [Apple's push-through instructions](https://support.apple.com/102459).
+4. Come back with either trackpad or the trackball. Move at least 16 points
+   inside the screen and pause briefly with the buttons up. If you continue
+   using a trackpad, the app keeps the position current until DeskHop input
+   resumes. F24 (Sofle Layer 3 + S) switches outputs unless switch lock is on.
+
+While the board requests a position, the app checks the local cursor, display
+bounds, button state and whether Universal Control is frontmost. It infers
+return from three almost stationary local samples over at least 50 ms.
+It sends only normalized coordinates and protocol identifiers to the local
+Pico. DeskHop mirrors its pointer position to its peer as usual. The app
+saves no cursor history and these requests never read the clipboard. While the
+position is ambiguous or the helper is offline, an existing trip stays
+relative. Reconnect the helper or switch outputs to end it. To disable future
+handoffs, pause, clear the option and reconnect.
+
+### Keeping the center Mac awake
+
+When you push through with the trackball, the helper asks macOS to keep
+the center display and system awake without moving the cursor. This replaces
+Jitter or Pong on that output for the duration of the handoff. It starts
+immediately because Universal Control can route your input to the other Mac.
+The other wired computer keeps its own Jitter or Pong schedule.
+
+DeskHop controls the request using its existing system-wide idle timeout,
+including changes made in Web Config. With a 30-minute setting, the request
+ends after 30 minutes without real input through DeskHop. Using the built-in
+trackpads, sampling the cursor and checking the connection never extend that
+timer. The app asks again if real DeskHop input resumes during the handoff.
+The local keep-awake mode, inactive-only setting and maximum runtime still
+apply. On a Sofle, Layer 3 + X turns off the request and Layer 3 + J enables
+it again.
+
+When you return with a trackpad, protection follows the handoff until you
+resume using the DeskHop mouse or reach the idle limit. Switching outputs,
+pausing or quitting also releases the request. If communication stalls,
+macOS can expire it independently after five seconds. Once released, normal
+macOS sleep settings apply. This feature does not override a screen lock or
+change power settings. A trip started with a built-in trackpad alone is
+invisible to DeskHop.
 
 ## Data handling
 
@@ -150,7 +248,11 @@ python3 scripts/build_clipboard_app.py --test-only
 This runs a framework-free Swift test executable, so full Xcode/XCTest is not
 needed. It exercises production framing, identity parsing, actual POSIX I/O over
 Unix socket pairs, native process bounds with explicit fixtures, session freshness,
-cancellation, Pause/Resume cleanup, bounded reconnect, and fake login services.
+cancellation, Pause/Resume cleanup, USB metadata filtering, wrong/duplicate board
+selection, port migration, contention, configuration mode, bounded retry backoff
+and reset, and fake login services. Real ownership lookups use an owned temporary
+file; transport I/O uses Unix socket pairs. Discovery tests inject metadata and
+never enumerate or open live serial hardware.
 No test opens `/dev/cu.*`, invokes `--read-current` or calls ServiceManagement
 registration. The older Python helper is a development protocol reference and
 additional fixture oracle, not a runtime component of the shipping app.
@@ -167,3 +269,11 @@ Connect/Pause and Launch at login can be exercised without devices, clipboard
 reads, preferences writes or login-item registration. Quit closes the preview.
 Actual login registration, Gatekeeper on a distribution build, macOS 13/Intel
 execution and physical serial/clipboard acceptance remain separate manual tests.
+
+For discovery acceptance after installing the new build: verify the saved board
+reconnects after unplug/replug on another hub port; temporarily enter/leave
+configuration mode; hold either tty alias in a diagnostic tool and confirm the
+helper waits without sending data; and verify Pause stays paused through replug
+and app relaunch. Check that an unrelated USB modem is never opened. These steps
+do not require a clipboard shortcut or a real clipboard transfer. They have not
+been performed by the offline harness.

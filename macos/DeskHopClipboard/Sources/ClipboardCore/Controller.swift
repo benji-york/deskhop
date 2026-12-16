@@ -1,13 +1,14 @@
 import Foundation
 
 public enum ConnectionState: Equatable {
-    case paused, connecting, connected, reconnecting, stopping, failed(HelperError)
+    case paused, connecting, connected, clipboardOnly, waiting(HelperError), stopping, failed(HelperError)
     public var label: String {
         switch self {
         case .paused: return "Paused — serial port released"
         case .connecting: return "Connecting to this Mac’s DeskHop…"
         case .connected: return "Connected locally — listening for the shortcut"
-        case .reconnecting: return "Disconnected — retrying the same device"
+        case .clipboardOnly: return "Clipboard connected. Reconnect with one local display for Universal Control."
+        case .waiting(let error): return error.message + " Retrying automatically."
         case .stopping: return "Pausing and releasing the serial port…"
         case .failed(let error): return error.message
         }
@@ -29,43 +30,70 @@ public enum LoginPolicy {
     }
 }
 public final class ConnectionController {
-    public typealias Factory = (Configuration, Cancellation) throws -> Transport
+    public typealias Factory = (SerialCandidate, Configuration, Cancellation) throws -> Transport
+    package typealias Wait = (TimeInterval, Cancellation) throws -> Void
     private let factory: Factory, reader: TextReader
+    private let enumerate: SerialDiscovery.Enumerator
+    private let wait: Wait
     private let queue = DispatchQueue(label: "org.deskhop.clipboard.connection", qos: .userInitiated)
     // The owner calls public methods on the main thread. Worker owns transport;
     // stop cancels it and waits for its defer to drop DTR before another start.
     private var cancellation: Cancellation?
     private var completion: (() -> Void)?
     public var onState: (ConnectionState) -> Void = { _ in }
-    public init(reader: TextReader, factory: @escaping Factory = { try SerialTransport(configuration: $0, cancellation: $1) }) {
-        self.reader = reader; self.factory = factory
+    package var singleDisplay: () -> Bool = { PointerReturn.activeDisplayCount == 1 }
+    public var onPort: (String) -> Void = { _ in }
+    public convenience init(reader: TextReader, enumerate: @escaping SerialDiscovery.Enumerator = SerialDiscovery.enumerate,
+                            factory: @escaping Factory = { try SerialTransport(candidate: $0, configuration: $1, cancellation: $2) }) {
+        self.init(reader: reader, enumerate: enumerate, wait: Self.waitForRetry, factory: factory)
+    }
+    package init(reader: TextReader, enumerate: @escaping SerialDiscovery.Enumerator,
+                 wait: @escaping Wait, factory: @escaping Factory) {
+        self.reader = reader; self.enumerate = enumerate; self.wait = wait; self.factory = factory
+    }
+    package static func waitForRetry(_ delay: TimeInterval, _ token: Cancellation) throws {
+        try token.wait(for: delay)
     }
     public var running: Bool { cancellation != nil }
-    public func start(_ configuration: Configuration) {
+    public func start(_ configuration: Configuration, universalControl: Bool = false) {
         precondition(Thread.isMainThread)
         guard cancellation == nil else { return }
         do { try configuration.validate() } catch { onState(.failed(.configuration)); return }
         let token = Cancellation(); cancellation = token; onState(.connecting)
         queue.async {
             var outcome: ConnectionState = .paused
-            for attempt in 0...3 {
+            var backoff = RetryBackoff()
+            while !token.isCancelled {
                 do {
                     try token.check()
-                    let transport = try self.factory(configuration, token)
+                    let candidate = try SerialDiscovery.select(self.enumerate(), configuration: configuration)
+                    try token.check()
+                    let transport = try self.factory(candidate, configuration, token)
                     defer { transport.close() }
                     let helper = UInt64.random(in: 1...UInt64.max)
                     let boot = try Handshake.open(on: transport, configuration: configuration, helper: helper)
                     try token.check()
-                    DispatchQueue.main.async { if !token.isCancelled { self.onState(.connected) } }
-                    try Session(transport: transport, reader: self.reader, cancellation: token, boot: boot, helper: helper).run()
+                    let session = Session(transport: transport, reader: self.reader, cancellation: token, boot: boot, helper: helper)
+                    let requested = universalControl && configuration.supportsUniversalControl
+                    let enabled = requested && self.singleDisplay()
+                    if enabled {
+                        try session.enablePointerReturn(PointerReturn())
+                    }
+                    backoff.connected()
+                    DispatchQueue.main.async {
+                        if !token.isCancelled {
+                            self.onPort(candidate.port)
+                            self.onState(requested && !enabled ? .clipboardOnly : .connected)
+                        }
+                    }
+                    try session.run()
                 } catch {
                     let failure = (error as? HelperError) ?? .io
                     if token.isCancelled || failure == .cancelled { outcome = .paused; break }
-                    let retryable = failure == .io || failure == .timeout || failure == .peerRestarted
-                    if !retryable || attempt == 3 { outcome = .failed(failure); break }
-                    DispatchQueue.main.async { if !token.isCancelled { self.onState(.reconnecting) } }
-                    let until = uptime() + 1
-                    while !token.isCancelled && uptime() < until { Thread.sleep(forTimeInterval: 0.025) }
+                    guard let delay = backoff.delay(after: failure) else { outcome = .failed(failure); break }
+                    DispatchQueue.main.async { if !token.isCancelled { self.onState(.waiting(failure)) } }
+                    do { try self.wait(delay, token) }
+                    catch { outcome = token.isCancelled ? .paused : .failed((error as? HelperError) ?? .io); break }
                 }
             }
             let final = outcome

@@ -11,7 +11,7 @@ public enum Identity {
         var lines = text.components(separatedBy: "\n").filter { !$0.isEmpty }
         try require(lines.count >= 15, .identity)
         try require(lines.removeFirst() == "status" && lines.removeFirst() == "BEGIN status", .identity)
-        var cursor = 0, ids = Set<String>(), boot: UInt64 = 0, roles = [String]()
+        var cursor = 0, ids = Set<String>(), boot: UInt64 = 0, roles = [String](), maintenance = false
         func take() throws -> String { try require(cursor < lines.count, .identity); defer { cursor += 1 }; return lines[cursor] }
         func field(_ key: String) throws -> String {
             let line = try take(); try require(line.hasPrefix(key + "="), .identity)
@@ -36,11 +36,12 @@ public enum Identity {
             try require(!roles.contains(role) && roles.count < 2, .identity)
             let id = try field("board_id"); try hex(id, width: 16)
             try require(ids.insert(id.uppercased()).inserted, .identity)
-            try require(try field("build") == configuration.build, .identity)
+            if roles.isEmpty { try require(id.uppercased() == configuration.boardID, .wrongBoard) }
+            try require(try field("build") == configuration.build, .incompatibleFirmware)
             try hex(try field("image_crc_at_boot"), width: 8)
             let session = try field("boot_session"); try hex(session, width: 16)
             try require(UInt64(session, radix: 16)! != 0, .identity)
-            if roles.isEmpty { try require(id.uppercased() == configuration.boardID, .identity); boot = UInt64(session, radix: 16)! }
+            if roles.isEmpty { boot = UInt64(session, radix: 16)! }
             try number(try field("uptime_ms"), max: UInt64.max / 1000)
             for core in 0...1 {
                 let v = try fields(take(), keys: ["board", "core", "checkpoints", "age_ms"])
@@ -51,7 +52,19 @@ public enum Identity {
             let line = try take(), prefix = "board=\(role) update "
             try require(line.hasPrefix(prefix), .identity)
             let v = try fields(String(line.dropFirst(prefix.count)), keys: ["seen", "source", "phase", "received", "total", "progress_age_ms", "target", "attempt"])
-            try require(v == ["0", "none", "idle", "0", "262144", "unavailable", "unknown", "0"], .identity)
+            if v != ["0", "none", "idle", "0", "262144", "unavailable", "unknown", "0"] {
+                // Recognize maintenance only from a valid update row. Corrupt
+                // rows still fail as identity/protocol errors, not retry states.
+                try require(v[0] == "1" && ["peer", "usb"].contains(v[1]) &&
+                    ["receiving", "paused", "validating", "reboot_pending", "failed", "abandoned"].contains(v[2]), .identity)
+                try number(v[3], max: 262144); try require(UInt64(v[3])! % 256 == 0 && v[4] == "262144", .identity)
+                try number(v[5], max: UInt64(UInt32.max)); try number(v[7], max: UInt64(UInt32.max))
+                if v[6] != "unknown" {
+                    do { _ = try version(v[6]) } catch { throw HelperError.identity }
+                }
+                try require(v[1] != "peer" || v[6] != "unknown", .identity)
+                maintenance = true
+            }
             if !roles.isEmpty {
                 let line = try take(), prefix = "board=\(role) observation "
                 try require(line.hasPrefix(prefix), .identity)
@@ -65,6 +78,7 @@ public enum Identity {
         try require(try take() == "verification=available", .identity)
         try require(try take() == "END status", .identity); try require(try take() == "deskhop> ", .identity)
         try require(cursor == lines.count && boot != 0, .identity)
+        try require(!maintenance, .maintenance)
         return boot
     }
 }

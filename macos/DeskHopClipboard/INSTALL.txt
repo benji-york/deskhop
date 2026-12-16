@@ -14,8 +14,8 @@ destination can be selected with HELPER_INSTALL_DIR=/Applications.
 1. Extract the ZIP and drag DeskHop Clipboard.app into Applications on each Mac
    whose clipboard should be available to the other Mac. A receiver needs no app. No Python, terminal process or
    separate runtime is needed to run the app.
-2. Open the app. In its settings, enter this Mac's explicit /dev/cu.* serial port,
-   physical 16-hex-digit board ID and exact installed supported firmware version.
+2. Open the app. In its settings, enter this Mac's physical 16-hex-digit board ID
+   and exact installed supported firmware version. The serial-port hint is optional.
    Use the existing DeskHop diagnostic status information to obtain these values.
 3. Choose Connect / Resume. The menu-bar keyboard icon shows connection status.
    Copy on a Mac with its helper connected, switch to the other Mac and press/release the DeskHop clipboard
@@ -29,6 +29,38 @@ destination can be selected with HELPER_INSTALL_DIR=/Applications.
 5. Choose Pause & release serial port before diagnostics, configuration or the
    updater. Wait until the status says the port is released. Quit also releases
    the port. Resume after maintenance with the exact new firmware version.
+
+The helper automatically rediscovers the saved physical board after USB path
+changes. Only matching normal-mode DeskHop USB metadata is eligible, followed by
+a strict local identity/build query and a fresh clipboard session handshake.
+Other serial devices, configuration consoles and bootloader devices are never
+probed. Busy or missing ports and configuration mode wait with increasing delays
+up to 30 seconds. Duplicate identities, wrong-board responses, incompatible
+firmware, permission errors and invalid protocol responses stop the connection.
+Correct the issue and choose Resume. Pause stops discovery and remains
+paused after replug or login. A successful connection refreshes the saved port.
+
+Optional Universal Control support in DeskHop Clipboard 0.2.0
+
+On the Mac with the free left edge, use firmware 0.133 or later and one active
+local display. Set that output to macOS, left, one screen in DeskHop. The Mac
+reached through Universal Control needs no DeskHop software. With the helper
+paused, select “Use Universal Control at the left edge” and choose Connect /
+Resume. Push the trackball left again after reaching the edge. On the way back,
+move at least 16 points into the local screen and pause briefly with all mouse
+buttons released. During the handoff this app checks the local pointer and
+sends its return position to DeskHop. If the helper disconnects, reconnect it
+or switch outputs with F24 (Sofle Layer 3 + S). If several displays are active
+at connection time, clipboard sharing continues. Reconnect with a single display
+for left-edge switching.
+
+During a trackball handoff, this app can keep the local display awake without
+moving the pointer. It follows DeskHop’s keep-awake controls and system idle
+timeout. Only real input through DeskHop resets that timer. Built-in trackpads
+can return the pointer but do not extend the timer. Pausing the app releases
+the display request.
+
+Clipboard details
 
 Common smart quotes, dashes/minus, nonbreaking spaces and ellipses convert to
 ASCII; CR/CRLF become LF. The original clipboard is unchanged.
@@ -50,4 +82,5 @@ and actual hardware/clipboard behavior require separate user-approved acceptance
 
 To remove: uncheck Launch at login, Quit, then move the app to Trash. There are
 no root daemons or handwritten LaunchAgent files. Settings store only the port,
-board ID, expected version and paused/resume preference, never clipboard text.
+board ID, expected version, Universal Control choice and paused/resume preference.
+The app saves no clipboard text or pointer positions.

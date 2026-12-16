@@ -3,15 +3,27 @@ import Darwin
 
 public enum HelperError: Error, Equatable {
     case configuration, identity, protocolViolation, io, timeout, cancelled, peerRestarted
+    case deviceMissing, boardNotFound, portBusy, portPermission, discoveryUnavailable
+    case ambiguousDevice, wrongBoard, incompatibleFirmware, configurationMode, maintenance
     public var message: String {
         switch self {
-        case .configuration: return "Enter A’s serial port, board ID and exact firmware version."
-        case .identity: return "Board identity or firmware did not match. Check settings."
+        case .configuration: return "Enter the local board ID and exact firmware version. The port hint is optional."
+        case .identity: return "DeskHop status could not be validated. Check firmware and settings, then Resume."
         case .protocolViolation: return "Connection rejected an invalid or stale response."
-        case .io: return "DeskHop disconnected or its serial port is in use."
+        case .io: return "DeskHop serial I/O failed or the device disconnected."
         case .timeout: return "DeskHop did not respond in time."
         case .cancelled: return "Paused — serial port released."
         case .peerRestarted: return "Work-side DeskHop restarted. Reconnecting securely."
+        case .deviceMissing: return "Waiting for this DeskHop. Check USB and return it to normal mode."
+        case .boardNotFound: return "Other DeskHop boards are attached. Waiting for the saved local board ID."
+        case .portBusy: return "DeskHop’s port is busy. Close diagnostics or the updater when finished."
+        case .portPermission: return "macOS denied serial access. Check device permissions, then Resume."
+        case .discoveryUnavailable: return "Could not safely inspect USB devices or port ownership. Check device access."
+        case .ambiguousDevice: return "Multiple ports claim this board ID. Disconnect duplicates, then Resume."
+        case .wrongBoard: return "The local status board ID did not match. Check the device and settings, then Resume."
+        case .incompatibleFirmware: return "Firmware does not match the saved version. Check both boards and update Settings."
+        case .configurationMode: return "DeskHop is in configuration mode. Waiting for normal mode."
+        case .maintenance: return "DeskHop reports maintenance activity. Waiting for it to finish."
         }
     }
 }
@@ -20,12 +32,22 @@ public func require(_ condition: Bool, _ error: HelperError = .protocolViolation
 }
 public func uptime() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
 public final class Cancellation {
-    private let lock = NSLock()
+    private let lock = NSCondition()
     private var stopped = false
     public init() {}
-    public func cancel() { lock.lock(); stopped = true; lock.unlock() }
+    public func cancel() { lock.lock(); stopped = true; lock.broadcast(); lock.unlock() }
     public var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
     public func check() throws { if isCancelled { throw HelperError.cancelled } }
+    package func wait(for delay: TimeInterval) throws {
+        let deadline = uptime() + delay
+        lock.lock(); defer { lock.unlock() }
+        while !stopped {
+            let remaining = deadline - uptime()
+            if remaining <= 0 { return }
+            _ = lock.wait(until: Date().addingTimeInterval(remaining))
+        }
+        throw HelperError.cancelled
+    }
 }
 
 // Unique storage: text is never put in String, UI state, logs or UserDefaults.
@@ -135,11 +157,12 @@ public enum Wire {
 }
 public struct Configuration: Codable, Equatable {
     public var port: String, boardID: String, build: String
+    public var supportsUniversalControl: Bool { ((try? version(build)) ?? 0) >= 233 } // v0.133
     public init(port: String = "", boardID: String = "", build: String = "0.115") {
         self.port = port; self.boardID = boardID.uppercased(); self.build = build
     }
     public func validate() throws {
-        try require(matches(port, #"/dev/cu\.[A-Za-z0-9._-]+"#) && matches(boardID, "[0-9A-F]{16}"), .configuration)
+        try require((port.isEmpty || matches(port, #"/dev/cu\.[A-Za-z0-9._-]+"#)) && matches(boardID, "[0-9A-F]{16}"), .configuration)
         try require(try version(build) >= 215, .configuration)
     }
 }

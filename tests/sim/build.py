@@ -9,7 +9,8 @@ SOURCES = ['defaults', 'constants', 'protocol', 'hid_parser', 'hid_report', 'key
 OPTIONAL_SOURCES = ['test_rig', 'crash_record', 'diagnostic_crash', 'failsafe', 'keyboard_sync', 'peer_status', 'diagnostic_peer', 'history', 'diagnostic_history',
                     'peer_history', 'diagnostic_peer_history', 'diagnostic_runtime', 'peer_observation',
                     'verification', 'peer_verify', 'diagnostic_verify', 'diagnostic_transport', 'maintenance',
-                    'fw_batch', 'firmware_batch', 'config_confirm', 'clipboard', 'clipboard_state']
+                    'fw_batch', 'firmware_batch', 'config_confirm', 'clipboard', 'clipboard_state',
+                    'clipboard_cdc', 'pointer_return']
 
 def extract_tasks(main):
     """Keep table order and core ownership from the supplied production image."""

@@ -108,6 +108,17 @@ typedef struct {
 } config_t;
 
 
+/* Core 1 owns pointer integration. The helper exchanges only a request and
+ * its matching answer with core 0 under firmware_update_lock. Never persisted. */
+typedef struct {
+    bool route_here, peer_routes;  // Core 1, negotiated via mouse button sync
+    bool enabled;                  // Core 0, scoped to a live helper connection
+    bool active, held, keep_awake; // Core 1 publishes to core 0
+    uint32_t excursion, query;
+    uint64_t query_after, reply_deadline, position_until;
+    uint16_t x, y;                 // x == 0 means no answer
+} pointer_return_t;
+
 /*==============================================================================
  *  Device State
  *==============================================================================*/
@@ -147,6 +158,7 @@ typedef struct {
     uint8_t local_mouse_buttons; // OR of attached interfaces; never includes peer input.
     uint8_t peer_mouse_buttons;
     bool peer_mouse_state_known; // Peer understands source-owned mouse reports.
+    pointer_return_t pointer_return;
 
     config_t config;       // Device configuration, loaded from flash or defaults used
     queue_t hid_queue_out; // Queue that stores outgoing hid messages

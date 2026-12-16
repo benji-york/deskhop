@@ -132,6 +132,27 @@ To make use of this feature, first set up the OS for each output in config (sinc
 
 If you're gaming, there is a chance your game might not work properly with absolute mouse mode. To address that issue, a **gaming mode** is introduced, toggled by ```LEFT CTRL + RIGHT SHIFT + G```. When in gaming mode, you are locked to the current screen and your mouse behaves like a standard relative mouse. This should also fix various virtual machine issues, currently unsupported operating systems etc.
 
+### Universal Control at the left edge (experimental)
+
+With firmware **0.133** on both Picos and [DeskHop Clipboard 0.2.0](macos/DeskHopClipboard/README.md#universal-control)
+on DeskHop's left Mac, enable **Use Universal Control at the left edge**.
+This requires one active local display. The Mac farther left needs only
+[Apple Universal Control](https://support.apple.com/102459).
+
+Roll to the left edge and keep going with buttons released. DeskHop stays on
+the same USB output and sends relative mouse motion. Return with the trackball
+or either Mac's trackpad. Let the pointer settle a little way inside the
+original Mac's screen. DeskHop resumes absolute tracking at that position on
+your next input. The right edge still switches to the other wired computer.
+If the helper disconnects mid-trip, reconnect it or use F24 to switch outputs.
+For a quick trial on older firmware, toggle gaming mode on and off manually.
+
+During a trackball handoff, the center Mac's helper temporarily uses a
+macOS display sleep assertion in place of Jitter or Pong. This keeps the
+pointer still and follows DeskHop's existing real-input timeout. Built-in
+trackpads can return the pointer but do not restart that timer.
+See [keeping the center Mac awake](macos/DeskHopClipboard/README.md#keeping-the-center-mac-awake).
+
 ### Automatic macOS zoom assist (experimental)
 
 On outputs configured as macOS, DeskHop watches for Command + mouse-wheel accessibility zoom gestures. This assumes macOS Accessibility Zoom is enabled and configured to use Command; the firmware cannot distinguish disabled Zoom or an application-specific Command-scroll action. The first such gesture after boot teaches DeskHop which raw wheel direction means zoom in. It then temporarily uses relative mouse reports and prevents pointer-at-the-edge switching, allowing macOS's zoomed viewport to keep following fast pointer movement all the way to the physical edge. The normal explicit output-switch shortcut remains available.

@@ -5,8 +5,9 @@
 #include <string.h>
 
 static struct {
-    bool active, request_valid;
-    uint64_t session;
+    bool active, request_valid, pointer_enabled;
+    uint64_t session, boot, next_query;
+    uint32_t query;
     clipboard_request_t request;
     uint8_t rx[64], tx[64];
     unsigned rx_used, tx_used, tx_sent;
@@ -36,6 +37,14 @@ static void frame(uint8_t opcode) {
     channel.tx_sent = 0;
 }
 void clipboard_cdc_close(uint64_t now) {
+    if (channel.pointer_enabled) {
+        firmware_update_lock();
+        global_state.pointer_return.enabled = false;
+        global_state.pointer_return.position_until = 0;
+        global_state.pointer_return.query = 0;
+        global_state.pointer_return.x = 0;
+        firmware_update_unlock();
+    }
     clipboard_helper_close(now);
     wipe(&channel, sizeof(channel));
 }
@@ -44,6 +53,7 @@ bool clipboard_cdc_open(uint64_t session, uint64_t boot, uint64_t now) {
     if (!session || !clipboard_helper_open(session, now)) return false;
     channel.active = true;
     channel.session = session;
+    channel.boot = boot;
     frame(0);
     put(channel.tx + 8, boot, 8);
     put(channel.tx + 16, session, 8);
@@ -85,6 +95,33 @@ static bool dispatch(uint64_t now) {
         if (get(p, 8) != channel.session || !zeros(p + 8, 48)) return false;
         clipboard_helper_keepalive(now);
         return true;
+    case 6:  // Explicit opt-in for this helper connection only.
+        if (channel.pointer_enabled || get(p, 8) != channel.session || !zeros(p + 8, 48))
+            return false;
+        channel.pointer_enabled = true;
+        firmware_update_lock();
+        global_state.pointer_return.enabled = true;
+        firmware_update_unlock();
+        return true;
+    case 8: {
+        uint32_t excursion = get(p + 8, 4), query = get(p + 12, 4);
+        uint16_t x = get(p + 16, 2), y = get(p + 18, 2);
+        if (!channel.pointer_enabled || get(p, 8) != channel.session || !excursion || !query
+            || !x || x > MAX_SCREEN_COORD || y > MAX_SCREEN_COORD || !zeros(p + 20, 36))
+            return false;
+        /* A valid answer can cross new motion, a change of output or another
+           query. Discard it without interrupting the clipboard session. */
+        pointer_return_t *r = &global_state.pointer_return;
+        firmware_update_lock();
+        if (r->active && r->excursion == excursion && r->query == query
+            && now < r->reply_deadline) {
+            r->query = 0;
+            r->x = x;
+            r->y = y;
+        }
+        firmware_update_unlock();
+        return true;
+    }
     default: return false;
     }
 }
@@ -97,6 +134,33 @@ void clipboard_cdc_receive(uint8_t byte, uint64_t now) {
     channel.rx_used = 0;
     if (!valid) clipboard_cdc_close(now);
 }
+static void poll_pointer(uint64_t now) {
+    if (!channel.pointer_enabled || now < channel.next_query || channel.query == UINT32_MAX)
+        return;
+    pointer_return_t *r = &global_state.pointer_return;
+    uint32_t excursion = 0;
+    uint8_t flags = 0;
+    firmware_update_lock();
+    if (r->active && !r->x && now >= r->query_after) {
+        excursion = r->excursion;
+        /* A stationary drag still needs power updates. A status-only
+           frame has a sequence number but cannot accept a position. */
+        flags = (r->keep_awake ? 1 : 0) | (r->held ? 2 : 0);
+        ++channel.query;
+        r->query = r->held ? 0 : channel.query;
+        r->reply_deadline = now + _MS(30);
+    }
+    firmware_update_unlock();
+    if (!excursion) return;
+    channel.next_query = now + _MS(30);
+    frame(7);
+    put(channel.tx + 8, channel.boot, 8);
+    put(channel.tx + 16, channel.session, 8);
+    put(channel.tx + 24, excursion, 4);
+    put(channel.tx + 28, channel.query, 4);
+    channel.tx[32] = flags;
+}
+
 const uint8_t *clipboard_cdc_output(size_t *length, uint64_t now) {
     *length = 0;
     if (!clipboard_cdc_alive(now)) return NULL;
@@ -109,6 +173,7 @@ const uint8_t *clipboard_cdc_output(size_t *length, uint64_t now) {
         put(channel.tx + 32, channel.request.nonce, 8);
         put(channel.tx + 40, channel.request.focus, 8);
     }
+    if (!channel.tx_used) poll_pointer(now);
     *length = channel.tx_used - channel.tx_sent;
     return *length ? channel.tx + channel.tx_sent : NULL;
 }

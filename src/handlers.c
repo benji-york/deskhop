@@ -247,6 +247,7 @@ void handle_keyboard_uart_msg(uart_packet_t *packet, device_t *state) {
 /* Function handles received mouse moves from the other board */
 static void handle_mouse_uart_report(uart_packet_t *packet, device_t *state, bool source_report) {
     mouse_report_t report = *(mouse_report_t *)packet->data;
+    uint8_t before = combined_mouse_buttons(state);
     if (source_report) {
         if (state->peer_mouse_buttons != report.buttons)
             clipboard_remote_input(state);
@@ -267,7 +268,15 @@ static void handle_mouse_uart_report(uart_packet_t *packet, device_t *state, boo
        would treat coordinates as deltas. Retain the logical position and send
        a zero-motion relative wheel report instead; the next input carries the
        ordinary movement after state synchronization. */
-    if (activating_zoom && report.mode != RELATIVE) {
+    if (source_report && state->pointer_return.active) {
+        /* Legacy motion already in flight must not reassert the edge.
+           Button state is still authoritative, even during negotiation. */
+        pointer_return_input(state, 0, before);
+        if (report.mode != RELATIVE) {
+            report.x = report.y = 0;
+            report.mode = RELATIVE;
+        }
+    } else if (activating_zoom && report.mode != RELATIVE) {
         state->pointer_x = report.x;
         state->pointer_y = report.y;
         report.x = 0;
@@ -309,11 +318,13 @@ void handle_mouse_buttons_sync_msg(uart_packet_t *packet, device_t *state) {
     if (state->peer_mouse_buttons != packet->data[0] || packet->data[1])
         clipboard_remote_input(state);
     state->peer_mouse_state_known = true;
+    state->pointer_return.peer_routes = packet->data[2] == 1;
     state->peer_mouse_buttons = packet->data[0];
     state->mouse_buttons = combined_mouse_buttons(state);
     /* A detach must release only that source. Periodic state mirrors do not
      * manufacture input/activity or replay an ordinary physical report. */
     if (packet->data[1] && before != state->mouse_buttons && CURRENT_BOARD_IS_ACTIVE_OUTPUT) {
+        pointer_return_input(state, 0, before);
         bool relative = mouse_uses_relative_mode(state);
         mouse_report_t report = {.buttons = state->mouse_buttons,
             .x = relative ? 0 : state->pointer_x, .y = relative ? 0 : state->pointer_y,
@@ -327,6 +338,7 @@ void handle_mouse_buttons_sync_msg(uart_packet_t *packet, device_t *state) {
    reasserting a stale absolute position. */
 void handle_mouse_nonmotion_uart_msg(uart_packet_t *packet, device_t *state) {
     mouse_nonmotion_report_t *input = (mouse_nonmotion_report_t *)packet->data;
+    uint8_t before = combined_mouse_buttons(state);
     if (state->peer_mouse_buttons != input->buttons)
         clipboard_remote_input(state);
     state->peer_mouse_buttons = input->buttons;
@@ -334,6 +346,7 @@ void handle_mouse_nonmotion_uart_msg(uart_packet_t *packet, device_t *state) {
     if (!CURRENT_BOARD_IS_ACTIVE_OUTPUT)
         return;
     observe_zoom_scroll(state, input->wheel);
+    pointer_return_input(state, 0, before);
     uint8_t mode = mouse_uses_relative_mode(state) || input->mode == RELATIVE
                        ? RELATIVE
                        : ABSOLUTE;
@@ -401,8 +414,10 @@ static void receive_output_selection(uart_packet_t *packet, device_t *state, boo
 
     if (!accepted)
         return;
-    if (changed)
+    if (changed) {
+        pointer_return_cancel(state);
         diagnostic_history_record(HISTORY_OUTPUT_PEER, previous_output, selected_output, 0);
+    }
     /* Queue and USB operations can wait; never perform them under the state lock. */
     if (changed || legacy) {
         keyboard_focus_changed(state);
@@ -783,8 +798,10 @@ void set_active_output(device_t *state, uint8_t new_output) {
     state->active_output = new_output;
     selection_encode(&state->selection, payload);
     firmware_update_unlock();
-    if (changed)
+    if (changed) {
+        pointer_return_cancel(state);
         diagnostic_history_record(HISTORY_OUTPUT_LOCAL, previous_output, new_output, 0);
+    }
     restore_leds(state);
 
     /* A dropped selection packet leaves the two Picos routing reports to

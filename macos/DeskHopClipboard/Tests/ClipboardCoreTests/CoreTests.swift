@@ -24,9 +24,9 @@ func status(_ uid: String = "0123456789ABCDEF", build: String = "0.115", peer: B
 let config = Configuration(port: "/dev/cu.FIXTURE", boardID: "0123456789ABCDEF", build: "0.115")
 final class FakeTransport: Transport {
     var input: [UInt8] = [], writes: [[UInt8]] = [], closes = 0, readLimit = 64
-    var failOpcode: UInt8?, whenRead: (() -> Void)?, onWrite: (([UInt8]) -> Void)?
+    var failOpcode: UInt8?, whenRead: (() throws -> Void)?, onWrite: (([UInt8]) -> Void)?
     func read(into b: UnsafeMutableRawBufferPointer, deadline: TimeInterval) throws -> Int {
-        whenRead?(); let n = min(b.count, min(readLimit, input.count))
+        try whenRead?(); let n = min(b.count, min(readLimit, input.count))
         for i in 0..<n { b[i] = input[i] }; input.removeFirst(n); return n
     }
     func write(_ b: UnsafeRawBufferPointer, deadline: TimeInterval) throws {

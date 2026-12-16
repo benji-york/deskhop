@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import platform
+import plistlib
 import shutil
 import subprocess
 import struct
@@ -77,9 +78,10 @@ def main():
         run(['xcrun', 'swiftc', '-O', '-target', f'{arch}-apple-macosx13.0', '-module-cache-path',
              env['CLANG_MODULE_CACHE_PATH'], ROOT / 'scripts/clipboard/native.swift', '-o', reader], env=env)
         readers.append(reader)
-    # Rebuild in staging; replace only our named generated artifact after success.
-    with tempfile.TemporaryDirectory(prefix='package-', dir=BUILD) as staging:
-        stage = Path(staging)
+    # File Provider can add FinderInfo to bundles under Documents even while
+    # signing. Sign and package in private local scratch before copying out.
+    with tempfile.TemporaryDirectory(prefix='deskhop-package-') as staging:
+        stage = Path(staging) / 'DeskHop Clipboard'
         app = stage / 'DeskHop Clipboard.app'
         contents = app / 'Contents'
         (contents / 'MacOS').mkdir(parents=True)
@@ -114,20 +116,19 @@ def main():
                 text = text.encode()
             result = run([reader, '--fixture'], input=text, capture_output=True)
             assert result.stdout == bytes([expected]) + len(payload).to_bytes(2, 'little') + payload
+        shutil.copy2(PACKAGE / 'INSTALL.txt', stage / 'INSTALL.txt')
+        version = plistlib.loads((contents / 'Info.plist').read_bytes())['CFBundleShortVersionString']
+        archive = BUILD / f'DeskHop-Clipboard-{version}.zip'
+        run(['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', stage, Path(staging) / archive.name])
+        shutil.copyfile(Path(staging) / archive.name, archive)
         destination = BUILD / app.name
         if destination.exists():
             shutil.rmtree(destination)
         shutil.copytree(app, destination, symlinks=True)
-    distribution = BUILD / 'DeskHop Clipboard'
-    if distribution.exists():
-        shutil.rmtree(distribution)
-    distribution.mkdir()
-    shutil.copytree(destination, distribution / destination.name, symlinks=True)
-    shutil.copy2(PACKAGE / 'INSTALL.txt', distribution / 'INSTALL.txt')
-    archive = BUILD / 'DeskHop-Clipboard-0.1.0.zip'
-    if archive.exists():
-        archive.unlink()
-    run(['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', distribution, archive])
+        distribution = BUILD / stage.name
+        if distribution.exists():
+            shutil.rmtree(distribution)
+        shutil.copytree(stage, distribution, symlinks=True)
     print(f'Built {destination}\nPackaged {archive}\nNot installed. Login item unchanged. Not notarized.')
 
 
