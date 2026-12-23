@@ -435,6 +435,7 @@ def validate_help(raw, require_bootloader=True):
     supported += [["help", "status", "link", "history", "verify", "bootloader", "config", "clipboard"]]
     supported += [supported[-1] + ['failsafe']]
     supported += [supported[-1] + ['crash']]
+    supported += [grammar + ['edge'] for grammar in supported[-2:]]
     require(commands in supported + ([] if require_bootloader else [expected]),
             "unexpected help command list")
     phrases = ["GAP", "full 256KiB firmware including metadata; configuration excluded",
@@ -459,6 +460,9 @@ def validate_help(raw, require_bootloader=True):
         require(any(line in lines for line in ('  crash  Previous watchdog record; local, read-only.',
                     '  crash [brief]  Previous watchdog record; local, read-only.')),
                 'missing local crash command grammar')
+    if 'edge' in commands:
+        require('  edge left|right  Calibration: hold A edges and log motion for 5s.' in lines,
+                'missing edge calibration grammar')
     for phrase in phrases:
         require(any(phrase in line for line in lines), f"missing help explanation: {phrase}")
 

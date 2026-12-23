@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "main.h"
+#include "edge_trace.h"
 
 /* A Mac sees the actual cursor. Neither Pico can infer a round trip from
  * integrated deltas (host acceleration, edge clipping, other input devices).
@@ -115,7 +116,9 @@ void pointer_return_task(device_t *state) {
 
     /* Keep routing physical deltas here until a trip finishes, including
        the recovery report after a lost helper. */
-    bool route = p->active || (enabled && eligible_output(state));
+    /* Calibration uses the same B -> A raw-delta route as the helper,
+       without enabling relative handoff or requiring the helper's port. */
+    bool route = p->active || edge_trace_armed() || (enabled && eligible_output(state));
     if (route != p->route_here) {
         p->route_here = route;
         sync_mouse_buttons(state);

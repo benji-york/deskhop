@@ -8,6 +8,7 @@
 #include "diagnostic_runtime.h"
 #include "diagnostic_transport.h"
 #include "diagnostic_crash.h"
+#include "edge_trace.h"
 #include "test_rig.h"
 #include "diagnostic_verify.h"
 #include "maintenance.h"
@@ -798,6 +799,101 @@ static void cdc_link_watch(void) {
     CHECK(peer_requests == peers && history_peer_requests == histories);
 }
 
+static void cdc_edge_trials(void) {
+    output_t saved = global_state.config.output[OUTPUT_A];
+    global_state.config.output[OUTPUT_A] = (output_t){
+        .pos = LEFT, .os = MACOS, .screen_count = 1, .screen_index = 1};
+    cdc_capture_clear();
+    cdc_send("edge\nedge both\nEDGE left\nedge right x\n");
+    CHECK(occurrences("ERROR") == 4 && !edge_trace_armed());
+    global_state.switch_lock = true;
+    cdc_capture_clear();
+    cdc_send("edge left\n");
+    CHECK(!edge_trace_armed() && occurrences("ERROR edge unavailable") == 1);
+    global_state.switch_lock = false;
+
+    /* Exercise the actual CDC formatter and parser. Rows use the Pico clock
+     * and signed two's-complement deltas, independent of USB read timing. */
+    cdc_capture_clear();
+    cdc_send("edge left\r\nedge right\nstatus\n");
+    CHECK(!strcmp(cdc_bytes, "edge left\r\nBEGIN edge left\r\n"));
+    CHECK(edge_trace_armed());
+    uint64_t start = console_now_us;
+    console_now_us += 0x020000;
+    CHECK(edge_trace_record(-3, -2, 0, 0, 0x123, 0, false, console_now_us));
+    console_now_us += 0x100;
+    CHECK(edge_trace_record(1, 2, 5, 6, 0x125, 4, false, console_now_us));
+    console_drain();
+    CHECK(strstr(cdc_bytes, "020000fffdfffe0000012311\r\n020100000100020006012504\r\n"));
+    console_now_us = start + 4999999;
+    console_drain();
+    CHECK(!occurrences("deskhop> "));
+    /* One OUT packet spanning two RX budgets at expiry must not implicitly
+     * arm a second trial when its trailing command reaches the parser. */
+    const char queued[] = "0123456789abcdef0123456789abcdefedge right\n";
+    complete_short_out(0x06, queued, sizeof(queued) - 1);
+    ++console_now_us;
+    console_tick();
+    CHECK(!edge_trace_armed());
+    console_drain();
+    CHECK(!edge_trace_armed());
+    CHECK(strstr(cdc_bytes, "END edge count=2 drops=0 status=ok\r\ndeskhop> "));
+    CHECK(occurrences("BEGIN edge") == 1 && !occurrences("BEGIN status"));
+
+    cdc_capture_clear();
+    cdc_send("edge left\n");
+    global_state.active_output = OUTPUT_B;
+    console_drain();
+    CHECK(!edge_trace_armed());
+    CHECK(strstr(cdc_bytes, "END edge count=0 drops=0 status=invalid\r\ndeskhop> "));
+    global_state.active_output = OUTPUT_A;
+
+    cdc_capture_clear();
+    cdc_send("edge right\n");
+    console_now_us += 0x030000;
+    CHECK(edge_trace_record(32767, -32768, 32766, 32767, 0, 0, true, console_now_us));
+    console_drain();
+    CHECK(strstr(cdc_bytes, "BEGIN edge right\r\n0300007fff80007fff000001\r\n"));
+    /* Closing DTR or resetting the bus must discard even unconsumed rows. */
+    for (unsigned reset = 0; reset < 2; ++reset) {
+        if (reset) cdc_send("edge left\n");
+        console_now_us += 0x040000;
+        CHECK(edge_trace_record(-1, 0, 0, 0, 42, 0, false, console_now_us));
+        if (reset) enumerate(false);
+        else CHECK(control(0x21, 0x22, 0, 2, 0, NULL));
+        CHECK(!edge_trace_armed());
+        cdc_controls(false);
+        console_now_us += 5000000;
+        console_drain();
+        CHECK(!strstr(cdc_bytes, "ffff00000000002a") && !occurrences("END edge"));
+    }
+
+    /* Stalling the host may lose rows, never stall HID or extend a hold. */
+    cdc_capture_clear();
+    cdc_send("edge right\n");
+    start = console_now_us;
+    for (unsigned i = 0; i < 256; ++i) {
+        console_now_us += 1000;
+        CHECK(edge_trace_record(1, 0, 32767, 32767, 123, 0, true, console_now_us));
+        console_tick();
+    }
+    CHECK(endpoint(0x86)->pending);
+    complete_short_out(0x06, "edge left\n", 10);
+    console_tick();
+    CHECK(!tud_cdc_available());
+    uint8_t keys[6] = {HID_KEY_C};
+    CHECK(tud_hid_keyboard_report(REPORT_ID_KEYBOARD, 0, keys));
+    complete(0x81, NULL, 0);
+    console_now_us = start + 5000000;
+    CHECK(!edge_trace_record(1, 0, 32767, 32767, 123, 0, true, console_now_us));
+    console_drain();
+    const char *trailer = strstr(cdc_bytes, "END edge");
+    unsigned count, drops;
+    CHECK(trailer && sscanf(trailer, "END edge count=%u drops=%u", &count, &drops) == 2);
+    CHECK(drops > 0 && count + drops == 256 && occurrences("deskhop> ") == 1);
+    global_state.config.output[OUTPUT_A] = saved;
+}
+
 static void cdc_command_stream(void) {
     cdc_capture_clear();
     cdc_send("he");
@@ -811,6 +907,7 @@ static void cdc_command_stream(void) {
     CHECK(strstr(cdc_bytes, "DISRUPTIVE") != NULL);
     CHECK(strstr(cdc_bytes, "both boards") != NULL);
     CHECK(strstr(cdc_bytes, "history [count]") != NULL);
+    CHECK(strstr(cdc_bytes, "edge left|right") != NULL);
     CHECK(strstr(cdc_bytes, "event ages align approximately") != NULL);
     CHECK(strstr(cdc_bytes, "Core counts are checkpoints; peer progress compares status queries") != NULL);
     CHECK(strstr(cdc_bytes, "progress compares status queries") != NULL);
@@ -2826,6 +2923,8 @@ int main(void) {
     cdc_local_transport();
     scenario = "CDC bounded link watch, cancellation, slow reader and HID progress";
     cdc_link_watch();
+    scenario = "CDC edge trials, row format, deadline, disconnect and stalled reader";
+    cdc_edge_trials();
     scenario = "CDC asynchronous local-first peer status";
     cdc_peer_wait_is_local_first();
     scenario = "CDC peer failure and core-1 fallback";

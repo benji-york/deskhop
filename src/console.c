@@ -15,6 +15,7 @@
 #include "failsafe.h"
 #include "diagnostic_crash.h"
 #include "test_rig.h"
+#include "edge_trace.h"
 #include "tusb.h"
 
 #if DH_CONSOLE && CFG_TUD_CDC
@@ -26,7 +27,7 @@
 #define CONSOLE_RX_BUDGET 32u
 #define CONSOLE_TX_BUDGET 64u
 #define CONSOLE_LINE_SIZE 64u
-#define CONSOLE_TX_SIZE 1280u
+#define CONSOLE_TX_SIZE 1344u
 #define CONSOLE_PEER_TIMEOUT_US UINT64_C(600000)
 #define CONSOLE_HISTORY_TIMEOUT_US UINT64_C(3500000)
 #define CONSOLE_VERIFY_TIMEOUT_US UINT64_C(3500000)
@@ -45,6 +46,7 @@ static struct {
     uint64_t boot_session;
     uint32_t image_crc_at_boot;
     bool connected, previous_cr, clipboard_mode;
+    bool edge_stream;
     bool peer_waiting, peer_ready;
     bool history_active, history_metadata_sent;
     unsigned history_count, history_captured, history_local_next, history_peer_next;
@@ -77,6 +79,10 @@ static void release_history_peer(void) {
 }
 
 void console_disconnect(void) {
+    if (console.edge_stream) {
+        edge_trace_stop();
+        console.edge_stream = false;
+    }
 #if DH_TEST_RIG
     test_rig_stop(); /* Recovery deadline deliberately survives controller loss. */
     test_clip_stop();
@@ -945,6 +951,31 @@ static void crash_brief(void) {
 #undef CRASH_BRIEF_TEXT
 #endif
 
+/* Two fixed 26-byte lines per tick fit the 64-byte CDC budget. Never wait
+ * for output space or allow a stalled reader to prolong the edge hold. */
+static void emit_edge(void) {
+    bool finished = !edge_trace_armed();
+    for (unsigned i = 0; i < 2; ++i) {
+        edge_sample_t s;
+        if (!edge_trace_read(&s)) {
+            if (finished && !tud_cdc_available()) {
+                uint32_t count, drops;
+                bool invalid;
+                edge_trace_result(&count, &drops, &invalid);
+                appendf("END edge count=%lu drops=%lu status=%s\r\n",
+                        (unsigned long)count, (unsigned long)drops, invalid ? "invalid" : "ok");
+                edge_trace_stop();
+                console.edge_stream = false;
+                append(prompt);
+            }
+            break;
+        }
+        appendf("%06lx%04x%04x%04x%04x%02x\r\n", (unsigned long)s.t_us,
+                (unsigned)(uint16_t)s.dx, (unsigned)(uint16_t)s.dy,
+                (unsigned)s.x, (unsigned)s.y, (unsigned)s.flags);
+    }
+}
+
 static void command(uint64_t now_us) {
     console.line[console.line_used] = '\0';
     if (console.line_error == LINE_TOO_LONG) {
@@ -997,6 +1028,7 @@ static void command(uint64_t now_us) {
 #if DH_CRASH_RECORD
                "  crash [brief]  Previous watchdog record; local, read-only.\r\n"
 #endif
+               "  edge left|right  Calibration: hold A edges and log motion for 5s.\r\n"
                "\r\n"
                "Diagnostics are read-only. Status/history/verify query both boards\r\n"
                "with bounded peer timeouts; link is local only.\r\n"
@@ -1028,6 +1060,12 @@ static void command(uint64_t now_us) {
         }
         append("\r\nEND crash\r\n");
 #endif
+    } else if (!strcmp(console.line, "edge left") || !strcmp(console.line, "edge right")) {
+        console.edge_stream = console.board == 'A' && edge_trace_start(console.line[5] == 'l', now_us);
+        if (console.edge_stream)
+            appendf("BEGIN %s\r\n", console.line);
+        else
+            append("ERROR edge unavailable\r\n");
     } else if (!strcmp(console.line, "failsafe") || !strncmp(console.line, "failsafe ", 9)) {
         failsafe_command(now_us);
     } else if (strncmp(console.line, "clipboard", 9) == 0) {
@@ -1100,7 +1138,7 @@ static void command(uint64_t now_us) {
     console.line_used = 0;
     console.line_error = LINE_OK;
     if (!console.peer_waiting && !console.history_active && !console.verify_active
-        && !console.bootloader_active && !console.link_until_us)
+        && !console.bootloader_active && !console.link_until_us && !console.edge_stream)
         append(prompt);
 }
 
@@ -1171,11 +1209,23 @@ void console_task(uint64_t now_us) {
     poll_bootloader(now_us);
     /* Capture continues even while USB output is stalled. */
     capture_history_tick(now_us);
+    if (console.edge_stream) {
+        /* Don't defer pasted commands until an unattended calibration
+         * finishes. Drop RX even when a blocked host cannot accept TX. */
+        for (unsigned i = 0; i < CONSOLE_RX_BUDGET; ++i)
+            if (tud_cdc_read_char() < 0) break;
+        console.previous_cr = false;
+        edge_trace_tick(now_us);
+    }
 
     transmit();
     if (console.tx_used)
         return;
 
+    if (console.edge_stream) {
+        emit_edge();
+        return;
+    }
     if (console.link_until_us) {
         /* Human-operated observation survives loss of the DeskHop keyboard:
          * after starting watch, the terminal needs no more key input. Never

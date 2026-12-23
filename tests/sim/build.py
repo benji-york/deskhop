@@ -10,7 +10,7 @@ OPTIONAL_SOURCES = ['test_rig', 'crash_record', 'diagnostic_crash', 'failsafe', 
                     'peer_history', 'diagnostic_peer_history', 'diagnostic_runtime', 'peer_observation',
                     'verification', 'peer_verify', 'diagnostic_verify', 'diagnostic_transport', 'maintenance',
                     'fw_batch', 'firmware_batch', 'config_confirm', 'clipboard', 'clipboard_state',
-                    'clipboard_cdc', 'pointer_return']
+                    'clipboard_cdc', 'pointer_return', 'edge_trace']
 
 def extract_tasks(main):
     """Keep table order and core ownership from the supplied production image."""

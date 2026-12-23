@@ -12,6 +12,7 @@
 #include "main.h"
 #include "diagnostic_history.h"
 #include "clipboard.h"
+#include "edge_trace.h"
 #include "maintenance.h"
 
 /* =================================================== *
@@ -257,6 +258,11 @@ static void handle_mouse_uart_report(uart_packet_t *packet, device_t *state, boo
          * Retain its source state without re-pressing the released old host. */
         if (!CURRENT_BOARD_IS_ACTIVE_OUTPUT)
             return;
+        /* During calibration, B should send raw MOUSE_DELTA_MSG packets.
+         * Deliver an already-integrated report normally, but the missing
+         * raw deltas cannot be reconstructed from a clipped coordinate. */
+        if (edge_trace_armed())
+            edge_trace_missing_raw();
         report.buttons = combined_mouse_buttons(state);
     }
     bool activating_zoom = is_macos_zoom_scroll(state, report.wheel);
@@ -346,6 +352,12 @@ void handle_mouse_nonmotion_uart_msg(uart_packet_t *packet, device_t *state) {
     if (!CURRENT_BOARD_IS_ACTIVE_OUTPUT)
         return;
     observe_zoom_scroll(state, input->wheel);
+    if (edge_trace_armed()) {
+        uint8_t flags = (before || state->mouse_buttons ? EDGE_BUTTON : 0)
+                      | (input->wheel || input->pan ? EDGE_SCROLL : 0);
+        edge_trace_record(0, 0, state->pointer_x, state->pointer_x,
+                          state->pointer_y, flags, false, time_us_64());
+    }
     pointer_return_input(state, 0, before);
     uint8_t mode = mouse_uses_relative_mode(state) || input->mode == RELATIVE
                        ? RELATIVE

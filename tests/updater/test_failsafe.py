@@ -66,6 +66,18 @@ class FailsafeTests(unittest.TestCase):
         text = text.replace(b'Diagnostics are read-only and query both boards with bounded peer timeouts.',
             b'Diagnostics are read-only. Status/history/verify query both boards\r\nwith bounded peer timeouts; link is local only.')
         c.validate_help(text)
+        # Calibration can be advertised with or without the crash recorder.
+        # It holds the edges, so it must not be a read-only updater command.
+        line = b'  edge left|right  Calibration: hold A edges and log motion for 5s.\r\n'
+        for crash in (b'', b'  crash [brief]  Previous watchdog record; local, read-only.\r\n'):
+            new = text.replace(b'Diagnostics are read-only', crash + line + b'Diagnostics are read-only')
+            c.validate_help(new)
+            with self.assertRaises(c.ProtocolError):
+                c.validate_help(new.replace(line, line + line))
+            with self.assertRaises(c.ProtocolError):
+                c.validate_help(new.replace(b'5s.', b'60s.'))
+        with self.assertRaises(c.ProtocolError):
+            c.Console('/dev/cu.FIXTURE').command('edge left')
         with self.assertRaises(c.ProtocolError):
             c.validate_help(text.replace(b'Local reboot timer.', b'Reboot both peers.'))
 

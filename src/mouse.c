@@ -11,6 +11,7 @@
 
 #include "main.h"
 #include "clipboard.h"
+#include "edge_trace.h"
 #include <math.h>
 #include <limits.h>
 
@@ -684,7 +685,17 @@ static void route_mouse_values(device_t *state, mouse_values_t values, uint8_t p
     }
 
     /* Calculate and update mouse pointer movement. */
+    uint16_t before_x = state->pointer_x;
     enum screen_pos_e switch_direction = update_mouse_position(state, &values);
+    if (edge_trace_armed() && CURRENT_BOARD_IS_ACTIVE_OUTPUT) {
+        uint8_t flags = (previous_buttons || state->mouse_buttons ? EDGE_BUTTON : 0)
+                      | (values.wheel || values.pan ? EDGE_SCROLL : 0);
+        if (edge_trace_record(values.move_x, values.move_y, before_x,
+                              state->pointer_x, state->pointer_y, flags,
+                              switch_direction == RIGHT && !state->mouse_buttons,
+                              time_us_64()))
+            switch_direction = NONE;
+    }
 
     if (!CURRENT_BOARD_IS_ACTIVE_OUTPUT && !position_changed) {
         /* Buttons and wheels do not carry a position. Let the active board attach

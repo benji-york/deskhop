@@ -39,6 +39,8 @@ def main():
         run('ARM firmware',['cmake','--build','build/arm-validation','--parallel','4'],env,600)
         return
     run('host updater contracts',[sys.executable,'-m','unittest','discover','-s','tests/updater','-v'])
+    run('edge capture fixtures', [sys.executable, 'tests/test_edge_capture.py'])
+    run('edge replay fixtures', [sys.executable, 'tests/test_edge_replay.py'])
     helper_env = dict(os.environ)
     if sys.platform == 'darwin':
         native_reader = BUILD/'clipboard-reader'
@@ -92,6 +94,8 @@ def main():
     build(BUILD/'sim/node.so')
     run('Universal Control left edge and pointer return',
         [sys.executable,'tests/sim/test_pointer_return.py','--library',BUILD/'sim/node.so'])
+    run('edge calibration and replay',
+        [sys.executable,'tests/sim/test_edge_trace.py','--library',BUILD/'sim/node.so'])
     run('clipboard clock ordering across the firmware lock',
         [sys.executable,'tests/sim/test_clipboard_lock_clock.py','--library',BUILD/'sim/node.so'])
     run('clipboard bulk pacing with a slower receiver',
