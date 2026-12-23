@@ -676,10 +676,11 @@ static void route_mouse_values(device_t *state, mouse_values_t values, uint8_t p
         state->zoom_activation_pending[state->active_output] = true;
 
     bool position_changed = values.move_x != 0 || values.move_y != 0;
+    bool recovering = false;
     if (CURRENT_BOARD_IS_ACTIVE_OUTPUT) {
         /* A scroll with incidental rightward motion is not an edge push. */
         bool scrolling_right = values.move_x > 0 && (values.wheel || values.pan);
-        pointer_return_input(state, scrolling_right ? 0 : values.move_x, previous_buttons);
+        recovering = pointer_return_input(state, scrolling_right ? 0 : values.move_x, previous_buttons);
     }
 
     /* Calculate and update mouse pointer movement. */
@@ -725,7 +726,7 @@ static void route_mouse_values(device_t *state, mouse_values_t values, uint8_t p
     /* On the first forwarded Command-scroll event, the active-output Pico has
        not mirrored the newly active state back yet. Suppress a coincident edge
        crossing locally so that first zoom gesture cannot hop computers. */
-    if (switch_direction != NONE && !zoom_scroll)
+    if (switch_direction != NONE && !zoom_scroll && !recovering)
         do_screen_switch(state, switch_direction);
 }
 

@@ -34,5 +34,5 @@ uint8_t combined_mouse_buttons(const device_t *);
 bool queue_mouse_report_critical(mouse_report_t *, device_t *);
 void release_mouse_host_buttons(device_t *);
 void handle_mouse_delta_msg(uart_packet_t *, device_t *);
-void pointer_return_input(device_t *, int32_t dx, uint8_t previous_buttons);
+bool pointer_return_input(device_t *, int32_t dx, uint8_t previous_buttons);
 void pointer_return_cancel(device_t *);

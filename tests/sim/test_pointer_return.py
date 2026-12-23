@@ -84,7 +84,7 @@ class Helper:
                        for e in self.s.trace[first:]), 'a host observation generated mouse input'
 
 
-def setup(s, *, position=LEFT, screens=1, os=MACOS, enable=True):
+def setup(s, *, position=LEFT, screens=1, os=MACOS, enable=True, connected=True):
     attach(s)
     for node in (A, B):
         # Mirror the actual arrangement through the production WebHID fields.
@@ -95,7 +95,7 @@ def setup(s, *, position=LEFT, screens=1, os=MACOS, enable=True):
         s.do(node, 'set', 'config_mode', 0, 0)
         s.do(node, 'set', 'x', 0, 4)
         s.do(node, 'set', 'ss_mode', node, 2)  # Jitter on both wired Macs.
-    return Helper(s, enable)
+    return Helper(s, enable) if connected else None
 
 
 def event(s, source, *, absolute=None, output=A, **report):
@@ -313,6 +313,8 @@ def stale_position_and_reconnect(s):
     event(s, A, buttons=2)
     event(s, A)
     helper = Helper(s, session=SESSION + 1)
+    s.advance(2000000)  # A fresh opt-in supersedes the old disconnect deadline.
+    event(s, B, x=2)
     helper.reply(helper.query(), x=7890, y=32767)
     event(s, B, x=1, absolute=(7891, 32767))
     focus(s, A)
@@ -452,6 +454,64 @@ def unarmed(s):
     focus(s, A)
 
 
+def wired_round_trip(s):
+    for node in (A, B):
+        s.do(node, 'set', 'x', 0, 32767)
+    pointer(s, B, x=2)
+    s.advance(10000)
+    focus(s, B)
+    pointer(s, B, x=-2)
+    s.advance(10000)
+    focus(s, A)
+
+
+def no_helper(s):
+    setup(s, connected=False)
+    event(s, B, x=-5, absolute=(0, 16000))
+    event(s, B, x=-2, absolute=(0, 16000))
+    tap(s, CTRL_SHIFT, G)
+    event(s, B, x=-3)
+    event(s, B, x=2)
+    tap(s, CTRL_SHIFT, G)
+    event(s, B, x=1, absolute=(3, 16000))
+    wired_round_trip(s)
+
+
+def lost_helper(s, expired):
+    helper = enter(s, B)
+    if expired:
+        s.advance(3100000)  # Silent peer: wait for the normal heartbeat lease.
+        assert not helper.board.clipboard_cdc_alive(s.now)
+    else:
+        helper.board.clipboard_cdc_close(s.now)
+    s.advance(1500000)
+    event(s, B, x=1)  # Leave time for the app's fresh handshake.
+    first = len(s.reports(A))
+    s.advance(600000)
+    assert len(s.reports(A)) == first, 'disconnect timeout generated input'
+    event(s, B, x=-2)
+    event(s, B, x=2, wheel=1)
+    event(s, B, x=2, buttons=1)
+    event(s, B, x=2)  # Release on the original HID interface.
+    for modifiers, usage in ((CTRL_SHIFT, G), (0x10, 0x0e)):
+        tap(s, modifiers, usage)
+        event(s, B, x=2)
+        tap(s, modifiers, usage)
+    key(s, COMMAND)
+    s.advance(5000)
+    event(s, B, wheel=1)
+    key(s)
+    event(s, B, x=2)
+    tap(s, CTRL_SHIFT, Z)
+    # Out-of-date integrated motion must not hop to B on recovery.
+    for node in (A, B):
+        s.do(node, 'set', 'x', 0, 32767)
+    event(s, B, x=3, absolute=(3, 16002))
+    focus(s, A)
+    event(s, B, x=1, absolute=(4, 16002))
+    wired_round_trip(s)
+
+
 def other_layout(s, **layout):
     helper = setup(s, **layout)
     event(s, B, x=-4, absolute=(0, 16000))
@@ -482,7 +542,8 @@ def main():
     cases += [(case, {}) for case in
               (right_edge_guards, right_edge_modes, stale_position_and_reconnect,
                keepawake_controls, keepawake_timeout,
-               explicit_switch, entry_guards, unarmed)]
+               explicit_switch, entry_guards, unarmed, no_helper)]
+    cases += [(lost_helper, {'expired': expired}) for expired in (False, True)]
     # Wrong session, X at the edge, either axis beyond range, nonzero padding.
     cases += [(malformed, {'offset': offset, 'value': value}) for offset, value in
               ((8, b'\0'), (24, b'\0\0'), (25, b'\x80'), (27, b'\x80'), (28, b'\x01'))]

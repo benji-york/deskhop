@@ -38,11 +38,15 @@ static void frame(uint8_t opcode) {
 }
 void clipboard_cdc_close(uint64_t now) {
     if (channel.pointer_enabled) {
+        pointer_return_t *r = &global_state.pointer_return;
         firmware_update_lock();
-        global_state.pointer_return.enabled = false;
-        global_state.pointer_return.position_until = 0;
-        global_state.pointer_return.query = 0;
-        global_state.pointer_return.x = 0;
+        r->enabled = false;
+        r->position_until = 0;
+        r->query = 0;
+        r->x = 0;
+        /* Allow a fresh handshake after a short USB interruption. A new
+           opt-in supersedes this deadline; do not move the cursor here. */
+        r->recover_after = now + _MS(2000);
         firmware_update_unlock();
     }
     clipboard_helper_close(now);

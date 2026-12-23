@@ -117,6 +117,7 @@ typedef struct {
     bool edge_only;                // Only rightward motion since this query
     uint32_t excursion, query;
     uint64_t query_after, reply_deadline, position_until;
+    uint64_t recover_after;        // Grace for a fresh helper session after disconnect
     uint16_t x, y;                 // x == 0 means no answer
 } pointer_return_t;
 
