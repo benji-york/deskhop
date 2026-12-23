@@ -10,7 +10,7 @@ func controlCommandTests() throws {
     }
     XCTAssertEqual(ControlCLI.run(["--help"]) { _, _ in failure(#filePath, #line) }.code, 0)
     for state: ConnectionState in [.connected, .clipboardOnly, .connecting, .paused, .stopping,
-                                   .waiting(.portBusy), .failed(.wrongBoard)] {
+                                   .sleeping, .waitingForWake, .waiting(.portBusy), .failed(.wrongBoard)] {
         let status = ControlCLI.run(["status"]) { command, _ in
             XCTAssertEqual(command, .status)
             return ControlReply(state)
@@ -18,8 +18,8 @@ func controlCommandTests() throws {
         XCTAssertEqual(status.code, 0)
         XCTAssertEqual(status.output, state.token)
     }
-    for state: ConnectionState in [.waiting(.deviceMissing), .waiting(.portBusy),
-                                   .failed(.configuration), .failed(.incompatibleFirmware)] {
+    for state: ConnectionState in [.waiting(.deviceMissing), .waiting(.portBusy), .sleeping,
+                                   .waitingForWake, .failed(.configuration), .failed(.incompatibleFirmware)] {
         let result = ControlCLI.run(["resume"]) { _, _ in ControlReply(state) }
         XCTAssertEqual(result.code, 5)
         XCTAssertTrue(result.output.contains(state.label))

@@ -86,13 +86,19 @@ func controlLifecycleTests() throws {
     XCTAssertEqual(target.run("pause").output, "already-paused")
     XCTAssertEqual(target.stops, 1)
 
-    // A display is ready again. Confirm a fresh session offers pointer return.
+    // A display is ready again. Resume with a new session and preserve the
+    // v0.143 ownership signal, even when it arrives before the first query.
     target.controller.singleDisplay = { true }
+    let signal = UniversalControlState()
+    signal.observe(.hide)
+    target.controller.universalControlState = signal
     XCTAssertEqual(target.run("resume").output, "connected")
     XCTAssertEqual(target.run("pause").output, "paused")
     XCTAssertEqual(resumed.closes, 1)
     let controls = resumed.writes.filter { $0.count == 64 && $0[4] != 5 }
-    XCTAssertEqual(controls.map { Int($0[4]) }, [6])
+    XCTAssertEqual(controls.map { Int($0[4]) }, [6, 9])
+    XCTAssertEqual(controls[1][16], 1)
+    XCTAssertEqual(bytes(controls[0]).get(8), bytes(controls[1]).get(8))
 
     // Terminal handshake rejection and transient contention both fail resume.
     // The latter leaves automatic discovery active until explicitly paused.

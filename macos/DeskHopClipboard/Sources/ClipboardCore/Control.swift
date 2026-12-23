@@ -45,6 +45,8 @@ extension ConnectionState {
         case .connected: return "connected"
         case .clipboardOnly: return "clipboard-only"
         case .waiting: return "waiting"
+        case .sleeping: return "sleeping"
+        case .waitingForWake: return "waiting-for-wake"
         case .failed: return "failed"
         }
     }
@@ -101,7 +103,7 @@ package enum ControlCLI {
                 return ControlResult(0, state.token)
             case (.pause, .paused):
                 return ControlResult(0, didPause ? "paused" : "already-paused")
-            case (_, .failed), (.resume, .waiting):
+            case (_, .failed), (.resume, .waiting), (.resume, .waitingForWake), (.resume, .sleeping):
                 return ControlResult(5, "\(state.token): \(state.label)")
             default:
                 return ControlResult(6, "\(first) interrupted. Helper state is \(state.token).")

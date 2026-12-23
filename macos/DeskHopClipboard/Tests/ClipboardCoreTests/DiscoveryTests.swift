@@ -196,9 +196,99 @@ extension CoreTests {
             })
             c.onState = { if case .failed(let error) = $0 { XCTAssertEqual(error, failure); done = true } }
             c.start(config); pump { done }
+            c.systemWillSleep(); c.systemDidWake() // Never override failed discovery or handshake.
             XCTAssertEqual(opens, failure == .ambiguousDevice ? 0 : 1); XCTAssertEqual(waits, 0)
             XCTAssertTrue(transports.allSatisfy { $0.closes == 1 }); XCTAssertEqual(reader.calls, 0); XCTAssertFalse(c.running)
         }
+    }
+
+    func testSystemSleepAndWake() {
+        var transports: [FakeTransport] = [], helpers: [String] = [], ports: [String] = []
+        var settings = config; settings.build = "0.137"
+        let reader = FixtureReader()
+        let c = ConnectionController(reader: reader, enumerate: {
+            if let previous = transports.last { XCTAssertEqual(previous.closes, 1) }
+            return [candidate("/dev/cu.TEST\(transports.count)")]
+        }) { _, cfg, token in
+            XCTAssertEqual(cfg, settings)
+            let t = diagnosticFixture(status(build: cfg.build)) { helpers.append($0) }
+            t.whenRead = { [weak t] in
+                if t?.input.isEmpty == true { try token.wait(for: 0.01) }
+            }
+            transports.append(t); return t
+        }
+        var wakeDisplayChecks = 0
+        c.singleDisplay = {
+            // On the first wake, USB is ready before the display.
+            guard transports.count == 2 else { return true }
+            wakeDisplayChecks += 1
+            return wakeDisplayChecks > 1
+        }
+        c.onPort = { ports.append($0) }
+        var done = false, clipboardOnlyCount = 0
+        c.onState = { state in
+            if state == .clipboardOnly {
+                clipboardOnlyCount += 1
+                XCTAssertEqual(ports.count, 2)
+            }
+            guard state == .connected else { return }
+            switch ports.count {
+            case 1: c.systemWillSleep(); c.systemDidWake() // Wake before cleanup finishes.
+            case 2: c.systemDidWake() // The sleep notice was missed.
+            default:
+                c.systemWillSleep(); c.systemDidWake()
+                c.stop { done = true } // Pause/quit wins even with restart queued.
+            }
+        }
+        c.start(settings, universalControl: true); pump { done }
+        c.systemWillSleep(); c.systemDidWake()
+        XCTAssertFalse(c.running)
+        XCTAssertEqual(ports, ["/dev/cu.TEST0", "/dev/cu.TEST1", "/dev/cu.TEST2"])
+        XCTAssertEqual(clipboardOnlyCount, 1)
+        XCTAssertEqual(wakeDisplayChecks, 2)
+        XCTAssertEqual(Set(helpers).count, 3)
+        XCTAssertEqual(reader.calls, 0)
+        for t in transports {
+            XCTAssertEqual(t.closes, 1)
+            XCTAssertEqual(t.writes.filter { $0.count == 64 && $0[4] == 6 }.count, 1)
+        }
+    }
+
+    func testEstablishedSessionProtocolRecovery() {
+        let reader = FixtureReader()
+        var transports: [FakeTransport] = [], helpers: [String] = [], delays: [Double] = []
+        var awake = false, done = false
+        let c = ConnectionController(reader: reader, enumerate: { [candidate()] }, wait: { delay, token in
+            XCTAssertEqual(transports.last?.closes, 1)
+            delays.append(delay); try token.check()
+        }, factory: { _, _, token in
+            let attempt = transports.count
+            let t = diagnosticFixture { helpers.append($0) }
+            t.whenRead = { [weak t] in
+                guard let t, t.input.isEmpty else { return }
+                if attempt == 0 {
+                    // The console restarted while this session expected binary frames.
+                    t.input = Array(repeating: 0x41, count: 64)
+                } else if attempt == 1 {
+                    // A valid-looking request from the dead session must not read text.
+                    t.input = Array(request([1, 2, UInt64(helpers[0], radix: 16)!, 1, 1]).readView())
+                } else { try token.wait(for: 0.01) }
+            }
+            transports.append(t); return t
+        })
+        c.onState = { state in
+            if state == .waitingForWake {
+                XCTAssertEqual(transports.count, 2)
+                XCTAssertTrue(transports.allSatisfy { $0.closes == 1 })
+                awake = true
+                c.systemDidWake()
+            } else if state == .connected && awake { c.stop { done = true } }
+        }
+        c.start(config); pump { done }
+        XCTAssertEqual(delays, [1])
+        XCTAssertEqual(Set(helpers).count, 3)
+        XCTAssertTrue(transports.allSatisfy { $0.closes == 1 })
+        XCTAssertEqual(reader.calls, 0)
     }
 
     func testPauseDuringHandshakeAndBackoff() {

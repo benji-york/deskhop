@@ -1,6 +1,15 @@
 import AppKit
 import CoreGraphics
 
+/// Closed vocabulary only: no coordinates, foreground app identifiers,
+/// keyboard data, wire payloads or clipboard data reach the recorder.
+public enum PointerDiagnostic: String, Sendable {
+    case enabled, disconnected, excursion, query, statusOnly, pollGap
+    case skipDisplay, skipLocation, skipButtons, skipFocus, skipLeftMargin, skipRemoteFocus, skipUnstable
+    case replyInterior, replyRightEdge, displayHold, displayRelease
+    case ownershipTaken, ownershipReleased, ownershipRecovered
+}
+
 /// Owned by the serial worker. Sample only while the board requests a return
 /// from relative motion, and reset when that handoff ends or changes.
 public final class PointerReturn {
@@ -14,12 +23,25 @@ public final class PointerReturn {
     }
     private var candidate: Candidate?
     private var leftEdge: (bounds: CGRect, last: TimeInterval)?
+    // Only meaningful when sample() returns nil.
+    package private(set) var skipReason: PointerDiagnostic = .skipUnstable
 
     public init() {}
 
     public func reset() {
         candidate = nil
         leftEdge = nil
+    }
+
+    // Keyboard focus may remain remote across a real return. Retain evidence
+    // of the left margin, but never reuse a position sampled during a hide.
+    package func discardPosition() { candidate = nil }
+    package var crossedLeftMargin: Bool { leftEdge != nil }
+
+    private func reject(_ reason: PointerDiagnostic) -> (x: UInt16, y: UInt16)? {
+        reset()
+        skipReason = reason
+        return nil
     }
 
     static var activeDisplayCount: UInt32 {
@@ -32,10 +54,8 @@ public final class PointerReturn {
         // queue. Scope temporary AppKit objects to this single observation.
         autoreleasepool {
             let displays = Self.activeDisplayCount
-            guard displays == 1, let point = CGEvent(source: nil)?.location else {
-                reset()
-                return nil
-            }
+            guard displays == 1 else { return reject(.skipDisplay) }
+            guard let point = CGEvent(source: nil)?.location else { return reject(.skipLocation) }
             return observe(point: point, bounds: CGDisplayBounds(CGMainDisplayID()),
                            displays: displays, buttons: NSEvent.pressedMouseButtons,
                            frontmost: NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
@@ -46,15 +66,12 @@ public final class PointerReturn {
     package func observe(point: CGPoint, bounds: CGRect, displays: UInt32,
                          buttons: Int, frontmost: String?, now: TimeInterval)
         -> (x: UInt16, y: UInt16)? {
-        guard displays == 1, buttons == 0,
-              let frontmost, !frontmost.isEmpty,
-              bounds.size.width > 1, bounds.size.height > 1,
-              bounds.width.isFinite, bounds.height.isFinite,
-              point.x.isFinite, point.y.isFinite, now.isFinite,
-              bounds.contains(point) else {
-            reset()
-            return nil
-        }
+        guard displays == 1, bounds.size.width > 1, bounds.size.height > 1,
+              bounds.width.isFinite, bounds.height.isFinite else { return reject(.skipDisplay) }
+        guard buttons == 0 else { return reject(.skipButtons) }
+        guard let frontmost, !frontmost.isEmpty else { return reject(.skipFocus) }
+        guard point.x.isFinite, point.y.isFinite, now.isFinite,
+              bounds.contains(point) else { return reject(.skipLocation) }
 
         // Universal Control can retain keyboard focus after the pointer
         // returns. In that case require a continuous sequence from the left
@@ -63,6 +80,7 @@ public final class PointerReturn {
         if point.x < bounds.minX + 16 {
             candidate = nil
             leftEdge = (bounds, now)
+            skipReason = .skipLeftMargin
             return nil
         }
         if let edge = leftEdge {
@@ -74,11 +92,13 @@ public final class PointerReturn {
         }
         guard frontmost != "com.apple.universalcontrol" || leftEdge != nil else {
             candidate = nil
+            skipReason = .skipRemoteFocus
             return nil
         }
 
         // At the usual 30 ms cadence require three nearly stationary samples.
         // Reject buffered bursts and restart after a pause or display change.
+        skipReason = .skipUnstable
         guard var stable = candidate, stable.bounds == bounds,
               now > stable.last, now - stable.last <= Self.sampleLifetime,
               abs(point.x - stable.point.x) <= 2, abs(point.y - stable.point.y) <= 2 else {

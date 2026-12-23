@@ -119,6 +119,20 @@ final class CoreTests {
             XCTAssertEqual(reader.returned?.count, 0); XCTAssertFalse(t.writes.contains { $0[4] == 4 })
         }
     }
+    func testSilentSessionExpiry() throws {
+        for pending in [false, true] {
+            let t = FakeTransport(), reader = FixtureReader()
+            var clock = 1.0
+            let session = Session(transport: t, reader: reader, cancellation: Cancellation(),
+                                  boot: 1, helper: 3, now: { clock })
+            if pending { t.input = Array(request().readView()) }
+            t.whenRead = { clock += 3.1 }
+            XCTAssertThrowsError(try session.run()) { XCTAssertEqual($0 as? HelperError, .timeout) }
+            XCTAssertEqual(reader.calls, 0)
+            XCTAssertEqual(t.writes.map { $0[4] }, [5]) // No ping or reply after expiry.
+        }
+    }
+
     func testPartialFrameExpiryAndIdleNoClipboardRead() throws {
         let t = FakeTransport(), reader = FixtureReader(), token = Cancellation(); var clock = 1.0
         t.input = Array(request().readView()).prefix(17).map { $0 }

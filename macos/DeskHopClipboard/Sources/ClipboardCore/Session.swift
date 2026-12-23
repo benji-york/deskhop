@@ -52,7 +52,15 @@ public final class NativeTextReader: TextReader {
 }
 package protocol PointerSampling: AnyObject {
     func reset()
+    func discardPosition()
+    var crossedLeftMargin: Bool { get }
     func sample() -> (x: UInt16, y: UInt16)?
+    var skipReason: PointerDiagnostic { get }
+}
+extension PointerSampling {
+    package func discardPosition() { reset() }
+    package var crossedLeftMargin: Bool { false }
+    package var skipReason: PointerDiagnostic { .skipUnstable }
 }
 extension PointerReturn: PointerSampling {}
 
@@ -61,22 +69,35 @@ public final class Session {
     private let boot: UInt64, helper: UInt64, now: () -> TimeInterval
     private var targetBoot: UInt64?, lastNonce: UInt64 = 0, nextPing: TimeInterval = 0
     private var pointer: PointerSampling?
+    package var universalControlState: UniversalControlState?
+    private var ownershipGeneration: UInt64 = 0
+    private var ownershipPhase: UniversalControlState.Phase = .local
     private var excursion: UInt64 = 0, lastQuery: UInt64 = 0
     private var pointerExpiry: TimeInterval?
     private var display: DisplayAssertion?
     private var displayExpiry: TimeInterval?, nextRenewal: TimeInterval = 0
+    package var onPointerEvent: @Sendable (PointerDiagnostic) -> Void = { _ in }
     public init(transport: Transport, reader: TextReader, cancellation: Cancellation, boot: UInt64, helper: UInt64, now: @escaping () -> TimeInterval = uptime) {
         self.transport = transport; self.reader = reader; self.cancellation = cancellation
         self.boot = boot; self.helper = helper; self.now = now
     }
-    public func heartbeat() throws {
+    private func checkLease() throws {
         try cancellation.check()
+        // The Pico silently drops frames after 3 s without a heartbeat.
+        // A successful write cannot renew an expired session. Leave 250 ms
+        // of margin beyond the normal 250 ms interval for USB delivery.
+        if nextPing != 0 && now() - nextPing >= 2.5 { throw HelperError.timeout }
+    }
+    public func heartbeat() throws {
+        try checkLease()
+        try syncOwnership()
         if let expiry = displayExpiry, now() >= expiry { releaseDisplay() }
         // There is no end-of-handoff frame. Forget the temporary position as
         // soon as the board stops polling, even if this session remains open.
         if let expiry = pointerExpiry, now() >= expiry {
             pointer?.reset()
             pointerExpiry = nil
+            onPointerEvent(.pollGap)
         }
         if now() >= nextPing {
             let b = Wire.frame(5); defer { b.clear() }; b.put(helper, at: 8)
@@ -95,17 +116,48 @@ public final class Session {
         try transport.write(b.readView(), deadline: now() + 0.5)
         pointer = sampler
         self.display = display
+        onPointerEvent(.enabled)
+        try syncOwnership()
+    }
+
+    // One writer for the serial stream. A hide may precede *all* pointer
+    // queries; check between reads, during clipboard work and at a reply.
+    @discardableResult
+    private func syncOwnership() throws -> Bool {
+        guard let pointer, let state = universalControlState else { return false }
+        let (generation, phase) = state.snapshot(now: now())
+        guard generation != ownershipGeneration || phase != ownershipPhase else { return false }
+        let wasHeld = ownershipPhase != .local
+        let held = phase != .local
+        if generation != ownershipGeneration || phase == .uncertain {
+            pointer.reset()
+        } else if ownershipPhase == .hidden {
+            pointer.discardPosition()
+        }
+        ownershipGeneration = generation
+        ownershipPhase = phase
+        if held != wasHeld {
+            try cancellation.check()
+            let b = Wire.frame(9); defer { b.clear() }
+            b.put(helper, at: 8)
+            b[16] = held ? 1 : 0
+            try transport.write(b.readView(), deadline: now() + 0.5)
+            onPointerEvent(held ? .ownershipTaken : .ownershipReleased)
+        }
+        return true
     }
     private func releaseDisplay() {
         guard displayExpiry != nil else { return }
         displayExpiry = nil
         display?.release()
+        onPointerEvent(.displayRelease)
     }
     private func updateDisplay(keepAwake: Bool) {
         guard keepAwake else { releaseDisplay(); return }
         let time = now()
         if displayExpiry == nil || time >= nextRenewal {
             display?.hold()
+            onPointerEvent(.displayHold)
             nextRenewal = time + 2
         }
         displayExpiry = time + 0.350
@@ -117,6 +169,9 @@ public final class Session {
         let flags = frame[32]
         try require(frame.get(8) == boot && frame.get(16) == helper && id != 0 && query > lastQuery && flags <= 3)
         lastQuery = query
+        try syncOwnership()
+        if id != excursion { onPointerEvent(.excursion) }
+        onPointerEvent(.query)
         // Held buttons interrupt the stable window. No sampling or reply.
         let statusOnly = flags & 2 != 0
         if id != excursion || statusOnly {
@@ -124,14 +179,30 @@ public final class Session {
             pointerExpiry = nil
             excursion = id
         }
-        if !statusOnly { try replyWithPointer(pointer, id: id, query: query) }
+        if statusOnly { onPointerEvent(.statusOnly) }
+        else { try replyWithPointer(pointer, id: id, query: query) }
         // Prioritize the 30 ms position reply over any IOKit work.
         try cancellation.check()
         updateDisplay(keepAwake: flags & 1 != 0)
     }
     private func replyWithPointer(_ pointer: PointerSampling, id: UInt64, query: UInt64) throws {
         pointerExpiry = now() + PointerReturn.sampleLifetime
-        guard let point = pointer.sample() else { return }
+        let sample = pointer.sample()
+        // AppKit can take long enough for ownership to change under us.
+        // No reply, even an exact right-edge observation, can override a hide.
+        if try syncOwnership() { return }
+        if ownershipPhase != .local {
+            if ownershipPhase == .uncertain, sample != nil, pointer.crossedLeftMargin,
+               universalControlState?.recover(generation: ownershipGeneration) == true {
+                onPointerEvent(.ownershipRecovered)
+                try syncOwnership()
+            }
+            return
+        }
+        guard let point = sample else {
+            onPointerEvent(pointer.skipReason)
+            return
+        }
         try cancellation.check()
         try require(point.x > 0 && point.x <= 32767 && point.y <= 32767)
         let b = Wire.frame(8); defer { b.clear() }
@@ -141,9 +212,12 @@ public final class Session {
         b.put(UInt64(point.x), at: 24, width: 2)
         b.put(UInt64(point.y), at: 26, width: 2)
         try transport.write(b.readView(), deadline: now() + 0.5)
+        // A completed write is not a firmware acknowledgement.
+        onPointerEvent(point.x == 32767 ? .replyRightEdge : .replyInterior)
     }
     public func handle(_ frame: Bytes) throws {
-        try cancellation.check()
+        // The worker may have stalled in read() while a request was queued.
+        try checkLease()
         if frame.count == 64 && frame[4] == 7 { return try handlePointerQuery(frame) }
         let started = now(), binding = try Wire.request(frame)
         try require(binding.sourceBoot == boot && binding.helper == helper)
@@ -161,13 +235,39 @@ public final class Session {
         }
     }
     public func run() throws {
-        defer { releaseDisplay() }
+        try run(singleDisplay: nil, onPointerEnabled: {})
+    }
+    package func run(singleDisplay: (() -> Bool)?, onPointerEnabled: () -> Void) throws {
+        defer {
+            releaseDisplay()
+            if pointer != nil { onPointerEvent(.disconnected) }
+        }
         let frame = Bytes(capacity: 64); defer { frame.clear() }
         var partialSince: TimeInterval?
+        var nextDisplayCheck = now() + 1
+        var displayMissing = false
         while true {
             try heartbeat()
             if let start = partialSince { try require(now() - start < 1) }
-            let n = try transport.read(into: frame.writeView(frame.count), deadline: now() + 0.05)
+            // USB and individual displays can wake in either order. Check
+            // only the display count, between frames, for opted-in users.
+            if let singleDisplay, partialSince == nil, now() >= nextDisplayCheck {
+                nextDisplayCheck = now() + 1
+                if singleDisplay() {
+                    displayMissing = false
+                    if pointer == nil {
+                        try enablePointerReturn(PointerReturn())
+                        onPointerEnabled()
+                    }
+                } else if pointer != nil {
+                    // No disarm frame exists. Two failed checks end this
+                    // session so the Pico won't wait forever for a position.
+                    if displayMissing { return }
+                    displayMissing = true
+                }
+            }
+            let pollInterval = pointer != nil && universalControlState != nil ? 0.010 : 0.050
+            let n = try transport.read(into: frame.writeView(frame.count), deadline: now() + pollInterval)
             if n > 0 {
                 if let start = partialSince { try require(now() - start < 1) }
                 if frame.count == 0 { partialSince = now() }

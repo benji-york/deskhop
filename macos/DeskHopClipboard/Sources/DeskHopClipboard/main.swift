@@ -35,9 +35,18 @@ final class AppModel: ObservableObject, ControlTarget {
     @Published var state: ConnectionState = .paused
     @Published var loginState: LoginState = .disabled
     @Published var notice = ""
+    @Published private(set) var recording = false
+    private var recorder: FlightRecorder?
+    private var monitor: PointerMonitor?
+    private var ucMonitor: UniversalControlMonitor?
+    private let ucState = UniversalControlState()
+    private var writeFailed = false
+    private var lastMark = ""
+    var recorderStatus: String { writeFailed ? "Recorder can’t write to disk" : lastMark }
     var changed: (() -> Void)?
     private let login: LoginService = fixtureMode ? PreviewLogin() : SystemLogin()
     private var controller: ConnectionController?
+    private var powerObservers: [NSObjectProtocol] = []
     private let defaults: UserDefaults? = fixtureMode ? nil : .standard
     var connected: Bool { state == .connected || state == .clipboardOnly }
     var running: Bool { fixtureMode ? connected : controller?.running == true }
@@ -53,14 +62,89 @@ final class AppModel: ObservableObject, ControlTarget {
             boardID = defaults?.string(forKey: "boardID") ?? ""
             build = defaults?.string(forKey: "build") ?? "0.115"
             universalControl = defaults?.bool(forKey: "universalControl") ?? false
+            recording = defaults?.bool(forKey: "flightRecorderEnabled") ?? false
+            let flight = FlightRecorder { [weak self] failed in
+                self?.writeFailed = failed
+                self?.changed?()
+            }
+            recorder = flight
+            flight.setEnabled(recording)
             let reader = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/DeskHopClipboardReader")
             controller = ConnectionController(reader: NativeTextReader(executable: reader))
-            controller?.onState = { [weak self] in self?.state = $0; self?.changed?() }
+            controller?.universalControlState = ucState
+            controller?.onPointerEvent = { flight.record(.pointer($0)) }
+            controller?.onState = { [weak self] state in
+                flight.record(.connection(state))
+                self?.state = state
+                self?.updateMonitors()
+                self?.changed?()
+            }
             controller?.onPort = { [weak self] in
                 self?.port = $0; self?.defaults?.set($0, forKey: "port")
             }
+            // System sleep only: display sleep must not interrupt a handoff.
+            let center = NSWorkspace.shared.notificationCenter
+            powerObservers = [
+                center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                    flight.record(.sleep)
+                    self?.controller?.systemWillSleep()
+                },
+                center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                    flight.record(.wake)
+                    self?.controller?.systemDidWake()
+                }
+            ]
         }
         refreshLogin()
+    }
+    deinit {
+        for observer in powerObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+    }
+    private func updateMonitors() {
+        guard let recorder else { return } // No real monitors in the UI fixture.
+        if !recording || !connected {
+            monitor?.stop(); monitor = nil
+        } else if monitor == nil {
+            monitor = PointerMonitor(boardID: boardID) { recorder.record(.monitor($0)) }
+            monitor?.start()
+        }
+
+        // A single stream feeds ownership and (only when enabled) diagnostics.
+        // Toggling recording must not drop an in-progress handoff.
+        let ownership = universalControl && configuration.supportsUniversalControlOwnership
+        if !connected || (!ownership && !recording) {
+            ucMonitor?.stop(); ucMonitor = nil // Drain callbacks before reset.
+            // The controller announces stopping just before cancelling the
+            // serial worker. Don't signal a return to that outgoing session.
+            if state != .stopping { ucState.reset() }
+        } else if ucMonitor == nil {
+            ucMonitor = UniversalControlMonitor { [ucState] event in
+                if ownership { ucState.observe(event) }
+                recorder.record(.uc(event))
+            }
+            ucMonitor?.start()
+        }
+    }
+    func toggleRecorder() {
+        guard let recorder else { return }
+        recording.toggle()
+        defaults?.set(recording, forKey: "flightRecorderEnabled")
+        recorder.setEnabled(recording)
+        recorder.record(.connection(state))
+        updateMonitors()
+        changed?()
+    }
+    func markIncident() {
+        recorder?.mark { [weak self] url in
+            self?.lastMark = url == nil ? "Couldn’t save incident" :
+                "Incident saved at " + Date().formatted(date: .omitted, time: .standard)
+            self?.changed?()
+        }
+    }
+    func stopRecorder() {
+        monitor?.stop()
+        ucMonitor?.stop()
+        recorder?.finish()
     }
     func autoStartIfRequested() {
         if defaults?.bool(forKey: "resumeOnLaunch") == true { connect() }
@@ -129,7 +213,9 @@ struct SettingsView: View {
                     set: { model.universalControl = $0 }
                 )).toggleStyle(.checkbox).accessibilityIdentifier("universal-control")
                     .disabled(model.running || !model.configuration.supportsUniversalControl)
-                Text("This app reports where the pointer returns and follows DeskHop’s keep-awake timer without moving the pointer. Requires one local display and firmware 0.133 or later.")
+                Text(model.configuration.supportsUniversalControlOwnership
+                     ? "Watches Universal Control’s cursor events even when recording is off, reports the return position and follows DeskHop’s keep-awake timer. Requires one local display."
+                     : "This app reports where the pointer returns and follows DeskHop’s keep-awake timer without moving the pointer. Requires one local display and firmware 0.133 or later.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
@@ -192,11 +278,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if model.loginState == .approvalRequired {
             let approval = NSMenuItem(title: "Review Login Items…", action: #selector(loginSettings), keyEquivalent: ""); approval.target = self; menu.addItem(approval)
         }
+        if !fixtureMode {
+            menu.addItem(.separator())
+            let recording = NSMenuItem(title: "Record Pointer Diagnostics", action: #selector(toggleRecorder), keyEquivalent: "")
+            recording.toolTip = "Keep one hour of local pointer and connection events. No text, keystrokes or exact coordinates."
+            recording.target = self
+            recording.state = model.recording ? .on : .off
+            menu.addItem(recording)
+            if model.recording {
+                let mark = NSMenuItem(title: "Mark Incident", action: #selector(markIncident), keyEquivalent: "")
+                mark.toolTip = "Keep the preceding minute and the next 15 seconds until you delete the file."
+                mark.target = self
+                menu.addItem(mark)
+                if !model.recorderStatus.isEmpty {
+                    menu.addItem(NSMenuItem(title: model.recorderStatus, action: nil, keyEquivalent: ""))
+                }
+            }
+            if model.recording || FileManager.default.fileExists(atPath: FlightRecorder.directory.path) {
+                let folder = NSMenuItem(title: "Show Flight Recorder Folder", action: #selector(showRecorder), keyEquivalent: "")
+                folder.target = self
+                menu.addItem(folder)
+            }
+        }
         menu.addItem(.separator())
         let quit = NSMenuItem(title: "Quit DeskHop Clipboard", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"); menu.addItem(quit)
         item.menu = menu; item.button?.toolTip = "DeskHop Clipboard — \(model.status)"
     }
     func menuWillOpen(_ menu: NSMenu) { model.refreshLogin() }
+    @objc func toggleRecorder() { model.toggleRecorder() }
+    @objc func markIncident() { model.markIncident() }
+    @objc func showRecorder() { NSWorkspace.shared.open(FlightRecorder.directory) }
+    func applicationWillTerminate(_ notification: Notification) { model.stopRecorder() }
     @objc func toggle() { if model.running { model.pause() } else if !model.configured { settings() } else { model.connect() } }
     @objc func toggleLogin() { model.setLogin(!(model.loginState == .enabled || model.loginState == .approvalRequired)); if !model.notice.isEmpty { settings() } }
     @objc func loginSettings() { model.openLoginSettings() }

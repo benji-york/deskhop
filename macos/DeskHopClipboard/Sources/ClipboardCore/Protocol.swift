@@ -158,6 +158,7 @@ public enum Wire {
 public struct Configuration: Codable, Equatable {
     public var port: String, boardID: String, build: String
     public var supportsUniversalControl: Bool { ((try? version(build)) ?? 0) >= 233 } // v0.133
+    public var supportsUniversalControlOwnership: Bool { ((try? version(build)) ?? 0) >= 243 } // v0.143
     public init(port: String = "", boardID: String = "", build: String = "0.115") {
         self.port = port; self.boardID = boardID.uppercased(); self.build = build
     }
