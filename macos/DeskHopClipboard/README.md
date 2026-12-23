@@ -9,58 +9,50 @@ helper have completed one physical A-to-B paste; see the
 [deployment record](../../docs/testing/clipboard-deployment.md) for validation
 and remaining hardware acceptance.
 
-## Build and package
+## Build and install
 
-With Xcode Command Line Tools and Python 3 installed, from the repository root:
+Run this from the repository root with Xcode Command Line Tools and Python 3 installed.
 
 ```sh
 make helper-app
 ```
 
-This builds both architectures, runs offline Swift tests, builds the bundled
-Swift clipboard reader and CLI, draws the app icon, signs the executables and app,
-checks the signature and architectures, runs `deskhopctl --help` and the reader's
-`--fixture` tests, and creates:
-
-* `build/clipboard-app/DeskHop Clipboard.app`
-* `build/clipboard-app/DeskHop-Clipboard-0.2.8.zip`, including `INSTALL.txt`
-
-Use the ZIP or the install target if the project lives in a synced Documents
-folder. File Provider can add Finder metadata to the loose app there and break
-strict signature verification. The installer expands the ZIP in a private
-temporary directory and verifies both the source and staged app.
-
-To build and install in your user's Applications folder:
-
-```sh
-make install-helper-app
-```
-
-This also builds first, then installs `~/Applications/DeskHop Clipboard.app`.
-It verifies the staged app before replacing an existing copy. A running helper
+`make helper-app` and `make install-helper-app` both build the universal ZIP,
+replace `~/Applications/DeskHop Clipboard.app` and refresh its launcher entry.
+The installer expands the ZIP in a private temporary directory and verifies
+the source and staged app before replacing an existing copy. A running helper
 quits normally to release its serial port, then restarts from the installed copy.
 If it cannot quit, installation stops without replacing it. A stopped helper
-stays stopped; open it from Applications when ready. Saved connection settings
+stays stopped. Open it from Applications when ready. Saved connection settings
 and the existing Launch at login choice are preserved. Installation does not
 enable login startup for a new user or flash DeskHop firmware.
 
-Choose another destination with `make install-helper-app HELPER_INSTALL_DIR=/Applications`
-(the directory must be writable). Python can be selected with `PYTHON=python3`.
-The underlying build command remains `python3 scripts/build_clipboard_app.py`.
+For a different writable destination, use `make helper-app HELPER_INSTALL_DIR=/Applications`.
+Keep using the same destination for updates so macOS sees just one copy.
 
-Python is a build tool only. The shipped app, CLI and reader are Swift executables.
-There is no Python, Zig, shell script, third-party framework or downloaded
-package dependency in the app. The build never installs or starts the app,
-opens a serial device, reads a clipboard or registers a login item.
+## Package without installing
+
+`make package-helper-app` or `python3 scripts/build_clipboard_app.py` produces
+`build/clipboard-app/DeskHop-Clipboard-0.2.8.zip`, including `INSTALL.txt`.
+Keep older builds zipped. Loose app bundles in a checkout can appear in the
+launcher, and a synced Documents folder can add metadata that breaks signature
+verification. Packaging keeps the app in temporary storage until it is zipped.
+
+Packaging runs offline Swift tests, builds the app, CLI and clipboard reader for
+both architectures, draws the icon, signs the bundle and checks its signature,
+contents and architectures. Reader tests use only `--fixture`. Packaging never
+installs the app, opens a serial device, reads a clipboard or registers a login
+item. Select the build interpreter with `PYTHON=python3`. The shipped Swift
+executables have no third-party runtime dependencies.
 
 The default build uses an **ad-hoc local-development signature**, not a Developer
 ID signature or notarization. For distribution, rebuild with an explicitly
 selected Developer ID Application identity, then notarize and staple through
 Apple's supported tooling before making a new ZIP. Signing alone is not
-notarization. No certificate or Apple account is selected automatically:
+notarization. No certificate or Apple account is selected automatically.
 
 ```sh
-make helper-app HELPER_SIGN_IDENTITY='Developer ID Application: YOUR IDENTITY'
+make package-helper-app HELPER_SIGN_IDENTITY='Developer ID Application: YOUR IDENTITY'
 ```
 
 Downloaded unnotarized apps may be rejected by Gatekeeper. Do not disable
@@ -140,10 +132,18 @@ Status distinguishes a missing board, other attached board IDs, an occupied
 port, configuration mode, denied access, duplicate identities, a wrong local
 identity, an incompatible build and malformed/stale protocol data. Missing/busy
 and mode states retry automatically. Duplicate identities, wrong identity,
-incompatible firmware, invalid protocol and permission errors stop the connection.
+incompatible firmware, invalid handshakes and permission errors stop the connection.
 Correct the device settings and choose **Connect / Resume**. Pause stops discovery
 and retries until Resume. Settings remain editable
 after Pause or a terminal error. Launch at login is independent of discovery.
+
+On system sleep, the helper cancels the serial worker. On wake, it waits
+for the old port to close, rediscovers the board and verifies a fresh session.
+A long gap in heartbeats also forces a new session: a successful serial write
+doesn't mean the firmware is still listening. An invalid frame **after**
+verification gets one fresh connection attempt after one second. If it
+happens again, the helper waits for the next wake or **Pause** followed by
+**Connect / Resume**. Pause and Quit cancel pending reconnects.
 
 **Launch at login** changes only through an explicit user action and uses
 [`SMAppService.mainApp`](https://developer.apple.com/documentation/servicemanagement/smappservice/mainapp),
@@ -172,9 +172,9 @@ ctl="$HOME/Applications/DeskHop Clipboard.app/Contents/Helpers/deskhopctl"
 ```
 
 - `status` prints one state. A verified session is `connected` or
-  `clipboard-only` (serial connected with Universal Control inactive).
+  `clipboard-only` (waiting for a suitable display for Universal Control).
   Other states are `paused`, `stopping`, `connecting`, `waiting` (automatic
-  retries) and `failed`.
+  retries), `sleeping`, `waiting-for-wake` and `failed`.
 - `"$ctl" pause` stops discovery and waits for the helper to close its serial
   descriptor. It prints `paused` if this call initiated the pause or
   `already-paused` if another caller already paused it or was pausing it.
@@ -239,8 +239,11 @@ is connected. Only the center Mac needs the helper for this feature.
 
 1. In Settings, pause the connection and enter the installed firmware version.
 2. Select **Use Universal Control at the left edge**, then **Connect / Resume**.
-   The option defaults to off. With multiple displays at connection time the
-   helper keeps clipboard sharing available and skips the pointer feature.
+   The option defaults to off. While enabled, the helper checks the local
+   display count once a second. Clipboard sharing can start before the display
+   wakes. If the count stays different from one for two consecutive checks
+   after activation, the helper opens a fresh session to drop pointer support.
+   It re-enables the feature when one display is available again.
 3. With gaming mode and zoom off, roll to the left edge and continue left
    with no button held. On a first connection, follow
    [Apple's push-through instructions](https://support.apple.com/102459).
@@ -248,6 +251,22 @@ is connected. Only the center Mac needs the helper for this feature.
    inside the screen and pause briefly with the buttons up. If you continue
    using a trackpad, the app keeps the position current until DeskHop input
    resumes. F24 (Sofle Layer 3 + S) switches outputs unless switch lock is on.
+
+With **0.143 or later on both Picos and Clipboard 0.2.7 or later**, the
+helper also watches Universal Control's cursor hide/show events on Mac A.
+This runs whenever the feature is connected, even with pointer recording
+off. No log messages, device names or coordinates are saved by this check.
+It depends on macOS emitting those events; if monitoring is unavailable
+at startup the ordinary trackball edge detector still works.
+
+When Universal Control hides A's cursor, the helper asks DeskHop to stay
+on A and send relative movement, even if a trackpad started the trip.
+It ignores apparently valid positions on A until the cursor has been shown
+for 100 ms without another hide. DeskHop then needs a fresh stable position
+and physical input to resume absolute mode. If monitoring is interrupted
+mid-trip, a new left-margin-to-interior movement followed by a stable
+position can also establish return. A stationary point alone cannot.
+If a handoff is missed, use F24 or pause the helper and recover as below.
 
 While the board requests a position, the app checks the local cursor, display
 bounds, button state and foreground app. It infers return from three almost
@@ -257,12 +276,20 @@ In that case, the helper also requires a recent sequence of samples from
 the center display's leftmost 16 points into its interior. A button hold,
 display change, new trip or sampling gap over 120 ms clears that evidence.
 The helper never clicks or changes keyboard focus.
-It sends only normalized coordinates and protocol identifiers to the local
+It sends only normalized coordinates, ownership and protocol identifiers to the local
 Pico. DeskHop mirrors its pointer position to its peer as usual. The app
-saves no cursor history and these requests never read the clipboard. While the
-position is ambiguous or the helper is offline, an existing trip stays
-relative. Reconnect the helper or switch outputs to end it. To disable future
-handoffs, pause, clear the option and reconnect.
+never saves exact positions. These requests never read the clipboard. While
+the helper is online but the return position is ambiguous, motion stays
+relative. To disable future handoffs, pause, clear the option and reconnect.
+
+Without the helper, wired A ↔ B switching remains automatic. To visit the
+far-left Mac, toggle gaming mode (Sofle Layer 3 + G) on before going left
+and off when back on A. If the helper disappears mid-trip, firmware 0.138
+allows two seconds to reconnect after detecting the disconnect (a silent
+stall can take three seconds to detect). The next rightward roll with no
+buttons, scrolling, zoom, gaming mode or switch lock resumes absolute
+tracking from A's left edge. That roll cannot switch to B. No timeout moves
+the cursor by itself. Earlier firmware needs a reconnect or F24.
 
 ### Keeping the center Mac awake
 
@@ -286,8 +313,36 @@ resume using the DeskHop mouse or reach the idle limit. Switching outputs,
 pausing or quitting also releases the request. If communication stalls,
 macOS can expire it independently after five seconds. Once released, normal
 macOS sleep settings apply. This feature does not override a screen lock or
-change power settings. A trip started with a built-in trackpad alone is
-invisible to DeskHop.
+change power settings. Before ownership support, a trip started with a
+built-in trackpad alone is invisible to DeskHop.
+
+## Pointer flight recorder
+
+Turn on **Record Pointer Diagnostics** in the menu bar (off by default).
+If the pointer disappears, select **Mark Incident** as soon as practical,
+even if you already recovered it. The helper saves the preceding minute
+immediately and adds the next 15 seconds while recording continues.
+**Show Flight Recorder Folder** opens
+`~/Library/Application Support/DeskHop Clipboard/FlightRecorder/`:
+
+* `Recent/` rotates by UTC minute, keeping the current and previous 59
+  minutes as the app runs. Missed cleanup runs when the app starts again.
+* `Incidents/` contains the snapshots you marked. Delete these manually.
+  Turning recording off does not delete saved incidents.
+
+The files contain UTC receipt times and event names. While connected,
+the helper samples coarse pointer regions, local vs. Universal Control
+focus and available DeskHop HID activity counters. It also filters this
+user's Universal Control log stream for hide, show, warp and focus changes.
+It saves no raw logs, app names, exact coordinates, key values, clipboard
+contents or screenshots. Pausing stops the pointer and log monitors.
+With diagnostics enabled, connection and sleep/wake events still record.
+
+Compare `uc.hide` and `uc.show` with `pointer.*` queries, skipped replies,
+sent positions and `local.*` activity. Hints such as `hint.repeatedSkips`
+are leads, not proof of a lost cursor. A sent reply doesn't prove firmware
+accepted it. Universal Control and HID counters may be unavailable, and
+the helper cannot see the other Macs' screens or detect every hidden cursor.
 
 ## Data handling
 
@@ -325,7 +380,8 @@ needed. It exercises production framing, identity parsing, actual POSIX I/O over
 Unix socket pairs, native process bounds with explicit fixtures, session freshness,
 cancellation, Pause/Resume cleanup, USB metadata filtering, wrong/duplicate board
 selection, port migration, contention, configuration mode, bounded retry backoff
-and reset, and fake login services. CLI tests run the debug executable against a private temporary
+and reset, sleep/wake races, display readiness, expired sessions and fake
+login services. CLI tests run the debug executable against a private temporary
 Unix socket and hold fake serial reads and handshakes open to check completion.
 The test environment must allow binding local Unix sockets. No test connects
 to an installed app. Real ownership lookups use an owned temporary
@@ -335,10 +391,10 @@ No test opens `/dev/cu.*`, invokes `--read-current` or calls ServiceManagement
 registration. The older Python helper is a development protocol reference and
 additional fixture oracle, not a runtime component of the shipping app.
 
-For a visual review of the real native menu/settings without side effects:
+After the offline checks, preview the native menu and settings with the debug executable.
 
 ```sh
-open -n 'build/clipboard-app/DeskHop Clipboard.app' --args --ui-fixture
+build/clipboard-swift/debug/DeskHopClipboard --ui-fixture
 ```
 
 Fixture mode uses in-memory settings, a fake login service and simulated

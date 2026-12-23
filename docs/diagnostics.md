@@ -1,5 +1,15 @@
 # Diagnostic console: incremental hardware validation
 
+## Edge calibration (introduced in v0.139)
+
+`edge left` and `edge right` are opt-in motion recordings, not passive status
+queries. For five seconds A keeps automatic edge crossings local while
+streaming trackball samples. The helper must release the serial port first.
+The recorded crossing flag describes the original crossing opportunity.
+Use the [guided capture and offline replay tools](testing/edge-calibration.md)
+for labeled trials. The updater recognizes this help text but cannot send
+either command through its read-only diagnostics interface.
+
 ## Retained watchdog record (v0.120 deployed)
 
 `crash` is local and read-only. It returns the current board UID/boot, raw
@@ -290,6 +300,47 @@ new v0.100 boot, and later progress. Benji confirmed "Everything works" after th
 on both Macs. Observations are
 query-driven and volatile; the first v0.99-to-v0.100 rollout cannot prove the
 whole update retrospectively. Image integrity was the following slice.
+
+## Wired edge rejections (v0.142)
+
+No capture command is needed. Before rebooting, pause the Clipboard helper,
+read `history 64` from the normal serial console, then close the terminal
+and resume the helper. Each Pico retains its latest 64 events in RAM.
+Read the interleaved history for both boards. For example:
+
+```text
+board=B seq=90 uptime_ms=240000 age_ms=150 event=edge_rejected output=B direction=left reason=zoom debt=4 overscroll=0 zoom_in=-1
+```
+
+`board` made the decision; `output` was selected at the time. They can
+differ when the input source computes the crossing for a remote output.
+The example is an attempted return from B to A; B still estimates four
+wheel units of zoom. The sign of `zoom_in` is the learned raw wheel
+direction (0 means unknown). `overscroll` counts units past the inferred
+baseline. None of these fields report the actual macOS magnification.
+
+| Reason | What prevented the hop |
+| --- | --- |
+| `threshold` | A report extended past the edge but did not exceed the configured jump threshold. |
+| `calibration` | A timed edge trial intentionally held the crossing. |
+| `zoom_scroll` | Motion arrived in the same report as a zoom gesture. |
+| `recovery` | The first rightward recovery report after helper loss must stay on A. |
+| `switch_lock`, `gaming` | Explicit switch lock or gaming mode. |
+| `pointer_return` | Universal Control return tracking was still active. |
+| `zoom_pending` | The mouse-side Pico is waiting for the zoom state from the selected output's Pico. |
+| `zoom_quiet` | Zoom-out passed the exit margin but the quiet timer hasn't expired. |
+| `zoom` | Zoom assist still considers this output zoomed, including insufficient overscroll. |
+| `buttons` | At least one local or mirrored mouse button was held. |
+
+Only the first applicable blocker is reported per motion report. A
+continuous push keeps one sample per reason; a 500 ms gap in rejected
+pushes, a selection change or a different direction starts a new group.
+Landing exactly on an edge, moving between local desktops and pushing
+against a non-wired outer edge are not rejected hops. Absence of an event
+does not prove the pointer on the Mac never hit an edge: relative motion
+and trackpads can move it independently of the Pico's logical position.
+Successful selections still use `output_local` and `output_peer`. No raw
+input, pointer positions or clipboard text are added to history.
 
 ## Peer history slice (v0.99 deployed and input checked)
 

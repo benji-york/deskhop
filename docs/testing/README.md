@@ -6,6 +6,8 @@ for its normal tiers. Start with the [architecture decision](architecture.md)
 and [coverage/fidelity matrix](coverage.md). The optional emulator experiment
 requires a pinned npm download; ordinary tests use checked-in source only.
 The [validation record](validation.md) records the completed local runs and ARM artifact.
+For a hardware-free comparison of six edge policies, see
+[trackball calibration and replay](edge-calibration.md#without-any-hardware).
 The [diagnostics walking skeleton](../diagnostics.md) describes the staged
 hardware checks. The serial console was deployed in v0.95, and v0.96's disk-free
 maintenance entry passed on Pico A. The [v0.97 peer-status deployment](peer-status-v097.md)

@@ -5,15 +5,18 @@ See docs/testing/clipboard-deployment.md for remaining hardware acceptance.
 This archive installs no firmware.
 
 From a source checkout on macOS with Xcode Command Line Tools and Python 3:
-  make helper-app          builds the universal app and ZIP
-  make install-helper-app  builds and installs in ~/Applications
+  make helper-app          builds and updates ~/Applications/DeskHop Clipboard.app
+  make install-helper-app  does the same as make helper-app
+  make package-helper-app  builds the universal ZIP without installing
+The build leaves only the installed app in the launcher. Keep older builds zipped.
 Installation restarts a running helper and preserves preferences and the existing
 Launch at login choice. A stopped helper stays stopped. An alternate writable
 destination can be selected with HELPER_INSTALL_DIR=/Applications.
 
-1. Extract the ZIP and drag DeskHop Clipboard.app into Applications on each Mac
-   whose clipboard should be available to the other Mac. A receiver needs no app. No Python, terminal process or
-   separate runtime is needed to run the app.
+1. Install on each Mac that supplies clipboard text. A receiver needs no app.
+   If installing from the ZIP, move DeskHop Clipboard.app into Applications.
+   Replace any previous copy in the same location. The app runs without
+   Python, a terminal process or a separate runtime.
 2. Open the app. In its settings, enter this Mac's physical 16-hex-digit board ID
    and exact installed supported firmware version. The serial-port hint is optional.
    Use the existing DeskHop diagnostic status information to obtain these values.
@@ -54,9 +57,14 @@ a strict local identity/build query and a fresh clipboard session handshake.
 Other serial devices, configuration consoles and bootloader devices are never
 probed. Busy or missing ports and configuration mode wait with increasing delays
 up to 30 seconds. Duplicate identities, wrong-board responses, incompatible
-firmware, permission errors and invalid protocol responses stop the connection.
-Correct the issue and choose Resume. Pause stops discovery and remains
-paused after replug or login. A successful connection refreshes the saved port.
+firmware, permission errors and invalid handshakes stop the connection.
+Correct the issue and choose Resume. A successful connection refreshes
+the saved port.
+
+Version 0.2.4 reconnects on wake and after a missed heartbeat deadline.
+An invalid response during a verified session gets one fresh connection
+attempt. Repeated invalid responses wait for wake or Pause and Resume.
+Pause stays in effect across sleep, replug and login.
 
 Optional Universal Control support in DeskHop Clipboard 0.2.0 and later
 
@@ -67,10 +75,22 @@ paused, select “Use Universal Control at the left edge” and choose Connect /
 Resume. Push the trackball left again after reaching the edge. On the way back,
 move at least 16 points into the local screen and pause briefly with all mouse
 buttons released. During the handoff this app checks the local pointer and
-sends its return position to DeskHop. If the helper disconnects, reconnect it
-or switch outputs with F24 (Sofle Layer 3 + S). If several displays are active
-at connection time, clipboard sharing continues. Reconnect with a single display
-for left-edge switching.
+sends its return position to DeskHop. The app waits for one active local
+display before enabling this feature. Clipboard sharing can work without it.
+
+With firmware 0.143 or later, Clipboard 0.2.7 also watches Universal
+Control's cursor events while connected, even with diagnostics off.
+When A's cursor is hidden, DeskHop keeps sending relative motion. Once
+the cursor is shown for 100 ms, a fresh stable position and your next
+physical input let DeskHop resume absolute motion. If monitoring drops
+out, move from A's left edge into the screen and pause there.
+
+Without the helper, normal A/B switching still works. For the far-left Mac,
+turn on gaming mode (Sofle Layer 3 + G) before going left and toggle it off
+once back on A. If the helper disappears mid-trip on firmware 0.138 or later,
+give it two seconds after disconnect detection, then roll right with buttons
+released to resume absolute movement on A. On older firmware, reconnect
+the helper or switch outputs with F24 (Sofle Layer 3 + S).
 
 During a trackball handoff, this app can keep the local display awake without
 moving the pointer. It follows DeskHop’s keep-awake controls and system idle
@@ -100,7 +120,14 @@ Gatekeeper or remove quarantine. Use a properly Developer ID-signed and notarize
 release for distribution, or build the reviewed source locally. Login registration
 and actual hardware/clipboard behavior require separate user-approved acceptance.
 
+Optional in 0.2.5: use Record Pointer Diagnostics in the menu bar to keep
+about an hour of local events, including coarse pointer regions, handoffs
+and connection changes. Use Mark Incident to save the previous 60 seconds
+and the next 15 seconds while recording. Show Flight Recorder Folder opens
+~/Library/Application Support/DeskHop Clipboard/FlightRecorder/. Marked
+incidents remain there until you delete them.
+
 To remove: uncheck Launch at login, Quit, then move the app to Trash. There are
 no root daemons or handwritten LaunchAgent files. Settings store only the port,
-board ID, expected version, Universal Control choice and paused/resume preference.
-The app saves no clipboard text or pointer positions.
+board ID, expected version, Universal Control, recorder and resume preferences.
+The app saves no clipboard text, keystrokes or exact pointer positions.

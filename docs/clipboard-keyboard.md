@@ -90,10 +90,11 @@ There is one request at a time. Pressing the shortcut again cannot queue work.
 ## Native Mac app and helper lifecycle
 
 The shipping helper is the all-Swift **DeskHop Clipboard** menu-bar app for
-macOS 13+ (Apple Silicon and Intel). Build with
-`make helper-app`; the output is a universal `.app` and ZIP under
-`build/clipboard-app/`. `make install-helper-app` builds and installs it in
-`~/Applications`, restarting a running copy and preserving settings/login startup.
+macOS 13+ (Apple Silicon and Intel). Both `make helper-app` and
+`make install-helper-app` update the single launcher entry in `~/Applications`,
+restarting a running copy and preserving settings and login startup.
+`make package-helper-app` writes the universal ZIP under `build/clipboard-app/`
+without installing or leaving loose app bundles in the checkout.
 Python is needed only to build, not run it.
 See the [native app guide](../macos/DeskHopClipboard/README.md) for packaging,
 installation, signing/notarization and offline fixture preview instructions.
@@ -151,6 +152,7 @@ preflight local boot and session. Revision DHC2 rejects old DHC1 helpers.
 | 6 Enable pointer return | helper → local Pico | helper session u64 |
 | 7 Pointer query or status | local Pico → helper | local boot u64, helper session u64, excursion u32, query u32, flags u8 |
 | 8 Report local position | helper → local Pico | helper session u64, excursion u32, query u32, X u16, Y u16 |
+| 9 Universal Control ownership (v0.143+) | helper → local Pico | helper session u64, held u8 (1 take, 0 release) |
 
 Firmware 0.133 adds the [optional pointer exchange](../macos/DeskHopClipboard/README.md#universal-control).
 An opted-in helper sends 6 once after HELLO. Other sessions keep the existing
@@ -170,6 +172,22 @@ push within 30 ms of that reply can use it. Reversing, clicking or scrolling
 discards this observation. Normal switch thresholds and locks still apply.
 A reply alone never produces a USB input event, switches outputs, reads
 text or renews the PING lease.
+
+After opcode 6 on verified firmware 0.143 or newer, the helper can send 9
+before the first query. A takeover applies only on selected A in its
+single-screen left macOS layout. A can enter relative mode even when its
+logical cursor is nowhere near the edge. Do not interrupt a drag already
+in progress. Both transitions invalidate pending queries, queued replies
+and the 45 ms window. While held, A still polls for display management
+and ignores all position replies, including exact right-edge coordinates.
+Release does not move the pointer, authorize an old query or switch modes.
+Only a fresh position followed by physical input can resume absolute mode.
+
+Opcode 9 never renews the helper lease. A deliberate output change cancels
+ownership. Close or heartbeat expiry also cancels it; an active excursion
+then uses the existing two-second offline recovery grace and rightward
+roll. Neither the hold nor its coordinates survive a restart. Older helpers
+and firmware pairs continue to use opcodes 6–8 without an ownership frame.
 
 In frame 7, bit 0 of byte 32 requests a local display sleep assertion.
 Bit 1 marks a status-only frame during a button hold. It advances the

@@ -84,6 +84,180 @@ exclusively and closed it without transferring data. The same helper
 process reacquired the port and stayed `connected`. Universal Control,
 flight recording and resume on launch remained enabled.
 
+## Universal Control ownership (2026-12-23, v0.143 + Clipboard 0.2.7)
+
+Deployed in 24 seconds. A updated B automatically, both images verified
+against CRC32 `ce5744b1`, all four cores advanced and A's settings were
+unchanged. Backups and checks: `build/updater/runs/20261223T191731Z-z81w_kge/`.
+The installed Clipboard 0.2.7 passed signature verification and reconnected
+to A with pointer return, HID counters, Universal Control monitoring and
+the flight recorder online. Physical handoff tests are still pending.
+
+Two incidents on v0.142 had A ↔ B round trips while Universal Control
+had hidden A's cursor. In the first, the helper reported an interior
+position before the show. In the second, the helper was paused throughout.
+The Picos cannot observe macOS ownership without the connected helper.
+
+Use **Use Universal Control at the left edge** on A with the exact firmware
+version. The helper watches for Universal Control hiding and showing the
+cursor even when recording is off. A hide can start relative motion
+without another leftward push. A show must last 100 ms. A fresh position
+and the next physical input complete the return. If the event stream
+breaks, roll from A's left edge into its interior and pause briefly.
+Without a connected helper, use L3-G for the far-left trip as before.
+
+Hardware acceptance after installing both parts:
+
+1. With A selected, leave to the left first by trackball, then by trackpad.
+   On the far-left Mac, pause and roll right. The Sofle should still show A
+   until the pointer returns across A and you push through its right edge.
+2. Return by either trackpad. Try a quick back-and-forth at A's left edge.
+   Check for no snap to B, no stuck buttons and normal A ↔ B afterwards.
+3. Pause the helper while away. After two seconds (up to five for a silent
+   failure), with zoom, gaming mode and switch lock off, roll right without
+   clicking or scrolling. That roll re-anchors on A, never B. Check normal
+   wired switching, then **Connect / Resume**. L3-S remains a manual escape.
+4. With recording enabled, correlate `uc.hide` with `pointer.ownershipTaken`,
+   and `uc.show` with `pointer.ownershipReleased` and fresh position replies.
+   `pointer.ownershipRecovered` is the interrupted-stream path. These are
+   helper observations and sends, not proof of delivery. Compare the two
+   Picos' output histories before rebooting.
+
+## Wired edge rejection diagnostics (2026-12-22, v0.142)
+
+If the trackball stops switching from B back to A, **do not reboot**.
+Pause motion for half a second, push left once more, and use L3-S to
+return if necessary. Use the [helper CLI procedure](#pause-and-resume-the-helper-for-serial-diagnostics)
+to read `history 64` on A, close the console and restore the prior helper
+state. Each Pico keeps only its last 64 events in RAM. The Mac's
+flight recorder is separate. For a disappearing pointer, also mark the
+incident in the helper.
+
+Look on either board for `event=edge_rejected output=B direction=left`.
+The reason is the first blocker for that attempted hop. A missing entry
+can mean the trackball never crossed DeskHop's logical edge. See
+[rejection reasons and zoom fields](docs/diagnostics.md#wired-edge-rejections-v0142).
+This adds logging, not a new switching policy.
+
+All 80 release checks passed. A propagated v0.142 to B automatically.
+Both 256 KiB scans matched CRC32 `01388b8c`, all four cores advanced, and
+A's saved settings were unchanged. Clipboard reconnected with the new
+version pin, flight recorder and Universal Control enabled. Backups and
+verification: `build/updater/runs/20261222T200208Z-sbqyb_bw/`.
+
+## Pointer flight recorder (2026-12-20, Clipboard 0.2.5)
+
+Installed on center Mac A with **Record Pointer Diagnostics** enabled.
+The new helper reconnected with Universal Control enabled and the same
+board and version settings. Verified the HID counters and Universal Control
+log stream came online. No changes to the Picos (still v0.141).
+
+If the cursor disappears, use **Mark Incident** in DeskHop Clipboard's
+menu once you can reach it. Note which Mac you were aiming for and whether
+you used a trackpad to recover. **Show Flight Recorder Folder** opens
+`~/Library/Application Support/DeskHop Clipboard/FlightRecorder/`.
+Look in `Incidents/` for the minute before the mark and 15 seconds after,
+or in `Recent/` for the last hour if there was no mark. Times are UTC.
+Only marked incidents survive rotation. Delete those manually when done.
+
+Compare any `uc.hide`/`uc.show` pair with pointer replies or skips, local
+motion and connection events. A top-right position can simply mean DeskHop
+parked the cursor when switching to B. Neither a corner nor a lack of
+Universal Control events proves the cursor was invisible. See the
+[recorder guide](macos/DeskHopClipboard/README.md#pointer-flight-recorder).
+
+## Trackball edge rollback (2026-12-20, v0.141)
+
+Benji reported problems during real use of v0.140 and requested a rollback.
+The normal two-Pico updater only propagates newer versions. v0.141 restores
+the archived v0.139 sources with only the firmware version and capture
+tool's expected version changed. There is no minimum speed to leave A.
+Keep the helper set to the exact version running on the device.
+
+The v0.141 image differed from v0.139 only in version fields and checksum.
+All 80 release checks passed. A updated B automatically in the 24-second
+deployment. Both 256 KiB scans matched CRC32 `9adfee2f`, all four cores
+advanced, and A's saved settings were unchanged. Clipboard 0.2.3 reconnected
+with Universal Control enabled. Backups and verification:
+`build/updater/runs/20261220T222221Z-4sm40mae/`.
+
+## Trackball edge velocity experiment (2026-12-20, v0.140 only)
+
+A updated B automatically. Both 256 KiB scans matched CRC32 `232477b6`,
+all four cores advanced, and A's saved settings were unchanged. Backups
+and checks: `build/updater/runs/20261220T173241Z-tefnbwd4/`. The installed
+Clipboard 0.2.3 reconnected to A with expected version `0.140` and Universal
+Control enabled.
+
+The experiment required 900 raw counts/second (18 horizontal counts in
+20 ms) for both exits from A. The four-trial pilot only measured the
+extremes, not ordinary rolls. The source and test are preserved under
+`build/releases/deskhop-v0.140-iltqqn42/source.tar.gz`.
+
+## Trackball edge trials (2026-12-20, v0.139)
+
+Both Picos ran v0.139 (CRC32 `c1afbece`) for the four-trial pilot.
+The recorder captured 251 reports with no drops. The v0.140 paired simulator
+kept both slow stops on A and let both flicks through on the same reports
+as v0.139. The recordings stay in the ignored `build/edge-lab/` directory.
+Preview the short pilot without a device:
+
+```sh
+python3 -B scripts/edge_capture.py --plan --gesture flick --gesture precise --repeats 1
+```
+
+To repeat on matching firmware, check the actual A port and ID,
+[pause DeskHop Clipboard](#pause-and-resume-the-helper-for-serial-diagnostics)
+and start with those four trials. The recorder
+holds the center Mac's automatic edges for five seconds per trial. **Clicks
+still go through.** Enter starts each trial; wait for the cue and don't
+reposition until it finishes. Keep captures under the ignored build folder.
+Resume afterward only if this session paused the helper.
+
+## Wake and left-edge recovery (2026-12-18, candidate)
+
+DeskHop Clipboard 0.2.3 was still running on A after sleep, but showed
+“Connection rejected an invalid or stale response.” The console logged a
+helper disconnect around sleep. That fits a dropped serial session; the
+exact failed response wasn't captured. Both Picos were on v0.137. A separate
+v0.137 simulator test reproduced indefinite relative mode when the helper
+was lost **during** a leftward trip.
+
+- **Clipboard 0.2.4 on A:** sleep closes the old session. Wake rediscovers
+  the saved board and checks its ID and firmware before opening a new one.
+  If USB wakes first, the helper waits for one active local display. A
+  stalled worker reconnects. Invalid data from an established session gets
+  one fresh attempt, then waits for wake or Pause and Resume. Pause sticks.
+- **No helper:** normal automatic A ↔ B switching is the priority. For the
+  far-left Mac, press **L3-G before going left** and **L3-G again back on A**.
+  Neither Pico can tell when a trackpad has brought the cursor home.
+- **Firmware v0.138, helper lost mid-trip:** allow two seconds for a new
+  connection after loss is detected (up to three more seconds to notice
+  missing heartbeats). The next plain rightward roll resumes absolute
+  tracking from A's left edge, even if the helper never restarts. That first
+  report cannot switch to B. Release buttons and stop scrolling; turn off
+  gaming mode, zoom and switch lock before testing. L3-S remains available
+  with switch lock off. No new saved setting or keyboard firmware is needed.
+
+After installing, verify a real sleep/wake followed by a trip left and back
+without touching the helper. Then pause it on A, test A ↔ B and manual L3-G.
+Resume, go left, stop the helper mid-trip and test rightward recovery.
+Reconnect with Universal Control enabled and the exact installed version.
+
+## Desktop zoom updates v0.136–v0.137 (2026-12-17)
+
+Both Picos upgraded from v0.134 to v0.136 (two extra wheel units, 150 ms
+pause), then to v0.137 (115-unit cap on each Mac). See
+[zoom assist calibration](#inferred-zoom-assist). After a reboot, make the
+first Command-scroll on each Mac a zoom-in from 1x.
+
+A updated B automatically. Both full-slot scans matched CRC32 `50d59b52`
+on v0.137 and all four cores advanced. A's settings matched byte for byte.
+The v0.136 backup, settings and deployment checks are in
+`build/updater/runs/20261217T172708Z-fhpsvcpv/`. DeskHop Clipboard 0.2.3
+reopened A's port with expected firmware `0.137`, Universal Control and
+resume on launch enabled.
+
 ## Right-edge update v0.134 (2026-12-16)
 
 Both Picos upgraded from v0.133 to v0.134 to address the
@@ -129,7 +303,7 @@ X at zero, losing the continued push needed at A's outer left edge. Gaming
 mode is also a fallback on older firmware. Toggle it back off for the new
 feature.
 
-- Use firmware 0.134 on both boards and DeskHop Clipboard 0.2.3 on A. Keep A
+- Use matching firmware on both boards and DeskHop Clipboard 0.2.3 or later on A. Keep A
   set to macOS, left, one screen. The new Mac needs no DeskHop software.
 - Pause the helper before maintenance. After both boards verify, enter the
   exact new firmware version, check **Use Universal Control at the left edge**
@@ -144,7 +318,7 @@ feature.
   position through A until the next DeskHop input. This also covers moving a
   trackpad again after a pause. Switching to B by pushing right resumes once
   the return position is known and DeskHop takes over.
-- If the helper quits mid-trip, relative motion continues. Reconnect it or
+- Through v0.137, if the helper quits mid-trip, relative motion continues. Reconnect it or
   use Layer 3 + S to change outputs. Clear switch lock first if necessary.
   Disable the feature by pausing the helper, clearing the checkbox and
   reconnecting. There is no new flash setting or QMK shortcut.
@@ -358,7 +532,7 @@ combines the pointer change with the 0.2.2 clipboard work from
 `build/awake/key134/candidate/`. The ZIP passed strict signature checks
 after extraction. Its clipboard reader matched the installed 0.2.2 reader
 byte for byte. The combined sources are now in this checkout.
-Run `make helper-app` to build the universal app and ZIP without installing.
+Run `make package-helper-app` to build the universal ZIP without installing.
 
 **Installed on A at 14:17 CST on December 16.** Clipboard 0.2.3 (build 5)
 replaced 0.2.2 in `~/Applications`. The installed signature verified and
@@ -603,9 +777,10 @@ helper's expected build. No custom LaunchAgent or root daemon was installed.
 Evidence: `build/tests/clipboard-permanent-install.json`.
 
 Build or update the installed helper from the repository root with
-`make helper-app` or `make install-helper-app`. The install target builds first,
-verifies a staged bundle, quits a running copy normally, replaces it in
-`~/Applications`, then restarts it with its saved preferences. A stopped helper
+`make helper-app` or `make install-helper-app`. Both commands build a ZIP,
+verify a staged bundle, quit a running copy normally, replace it in
+`~/Applications`, refresh the launcher entry and restart the helper
+with its saved preferences. A stopped helper
 stays stopped. `HELPER_INSTALL_DIR=/Applications` selects another writable
 location. Existing login registration is preserved; the target does not enable
 it for a new user or change firmware. Both commands have been exercised, and
@@ -2117,27 +2292,37 @@ While inferred zoom is active:
 - Logical pointer coordinates continue to be mirrored between Picos so returning
   to absolute mode does not reveal stale state.
 
-Raw wheel magnitude adds to a per-output "zoom debt." Scrolling the opposite
-direction repays it. Once debt reaches zero, the user must overscroll by six raw
-wheel units and then stop for 250 ms. DeskHop then assumes macOS is back at 1x,
-returns to absolute reports, and re-enables edge switching. This deliberately
-matches the habit of over-scrolling when zooming out.
+Each output tracks how far to scroll back out. Starting in v0.137, its estimate
+stops growing at **115 raw wheel units**. DeskHop still sends all wheel input
+to the Mac. Command-scroll back out by the tracked amount, then **two extra
+units** and pause for **150 ms** (the v0.136 exit rule). More zoom-out input
+restarts the timer; zooming in cancels it. Only the next outward push can
+cross the shared edge. The timeout itself never switches computers.
+
+Calibration on Mac A, 2026-12-17: the slow, normal and fast Command-scroll
+round trips measured +168/−120, +132/−123 and +127/−117. macOS reported 1x
+after each. v0.136 would have accumulated 67 unmatched units. The shortest
+return was 117, so the cap is 115 plus the two-unit exit margin. To recalibrate,
+measure the raw wheel travel from maximum back to 1x at several speeds, not
+how far the wheel turned past maximum on the way in.
 
 The state is runtime-only and separate for A and B. The owning Pico mirrors it to
 the peer; mirrored modifier state expires after 2.5 seconds so a stale Command
-cannot classify a later scroll as zoom. Debt saturates rather than wrapping,
-because falsely remaining in relative/locked mode is safer than unexpectedly
-switching computers.
+cannot classify a later scroll as zoom. The cap applies only to the owner's
+estimate; older firmware may still send a larger value during an upgrade.
 
 Limitations of the no-host-software heuristic:
 
 - It cannot know whether macOS Accessibility Zoom is actually enabled.
+- Both outputs use Mac A's calibration. With a different zoom range or wheel,
+  switching could resume slightly early or require extra scrolling.
 - An application-specific Command-scroll can falsely activate it.
 - If the first Command-scroll after boot is zoom-out, the learned direction is
   backwards. Use the native chord (`Left Ctrl + Right Shift + Z`) manually to
   clear and relearn; Z is not presently mapped on the Sofle Layer 3 table.
-- Stopping precisely at 1x without the six-unit overscroll leaves zoom assist
-  active; F24 and the reset chord remain available.
+- Stopping exactly at the inferred 1x position still leaves zoom assist active.
+  If macOS is already at 1x, Command-scroll out a little farther, pause, then
+  push again. L3-S (F24) switches immediately without clearing the inference.
 
 The Sofle maps Command/Control in its own Mac-oriented layout, so reason about
 the actual HID GUI modifier when debugging the gesture rather than only the
@@ -2631,7 +2816,7 @@ After QMK flashing, test:
 | Physical trackball right-click works on both, keyboard right-click does not | Same cross-Pico composite-button path as above | Verify both DeskHop versions and UART propagation. `Force Mouse Boot Mode` is unrelated. |
 | Pointer snaps to a corner when alternating pointing devices or immediately switches back | Peer has stale X/Y or lacks PR #357 | Install `c68078f` or newer on both Picos. |
 | Zoomed viewport stutters or stops panning at the display edge | Absolute coordinates are clamped at the edge; zoom assist is not active | Confirm output OS is macOS and zoom is initiated with Command-scroll; test gaming mode G, then reset zoom assist direction with Z if necessary. |
-| Edge switching stays disabled after zooming out | Zoom debt was not fully repaid/overscrolled, or manual gaming mode is still on | Command-scroll farther out and pause 250 ms; use Z to clear inference; toggle G separately if gaming mode was enabled. |
+| Edge switching stays disabled after zooming out | Not enough zoom-out input, or manual gaming mode is still on | Command-scroll farther out and pause 150 ms (250 ms before v0.136), then push again. Use L3-S to switch or Left Ctrl + Right Shift + Z to reset the inference. Toggle L3-G separately if gaming mode was enabled. |
 | Other Mac does not stay awake | Auto-start Jitter is off, its per-output idle conditions are not met, the host suspended USB before Jitter began, or the configured global real-idle cutoff was reached | Enable `Auto-start Jitter on both outputs`; inspect idle/max/Only If Inactive/system timeout. Temporarily use a 5,000,000 µs idle time and monitor macOS `HIDIdleTime` to test it quickly. |
 | Layer 3 L locks only one Mac | The other output is still configured Linux/Windows | Set both output OS values to macOS, Save, Exit, and retry. |
 | Sofle arrow is constantly `--->` | Caps focus signal is absent, unstable, or treated as B fallback | Enable `KBD LED as Indicator`, confirm current firmware on both Picos and QMK, then reconnect/power-cycle. |

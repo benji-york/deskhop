@@ -134,7 +134,7 @@ If you're gaming, there is a chance your game might not work properly with absol
 
 ### Universal Control at the left edge (experimental)
 
-With firmware **0.133 or later** on both Picos and [DeskHop Clipboard 0.2.3](macos/DeskHopClipboard/README.md#universal-control)
+With firmware **0.133 or later** on both Picos and [DeskHop Clipboard](macos/DeskHopClipboard/README.md#universal-control)
 on DeskHop's left Mac, enable **Use Universal Control at the left edge**.
 This requires one active local display. The Mac farther left needs only
 [Apple Universal Control](https://support.apple.com/102459).
@@ -146,22 +146,41 @@ original Mac's screen. DeskHop resumes absolute tracking at that position on
 your next input. With **0.134 or later**, you can also keep rolling right
 after returning. Once the helper sees a stable pointer at the right edge,
 the next rightward push can switch to the other wired computer.
-Clipboard 0.2.3 can recognize the return even when a click on the far-left
-Mac leaves keyboard focus there.
-If the helper disconnects mid-trip, reconnect it or use F24 to switch outputs.
-For a quick trial on older firmware, toggle gaming mode on and off manually.
+Clipboard 0.2.3 and later recognize a return even when a click on the far-left
+Mac leaves keyboard focus there. Version 0.2.4 reconnects on wake.
+
+With **firmware 0.143 and Clipboard 0.2.7** or newer, the helper also tells
+A when Universal Control hides the cursor. A stays in relative mode until
+the cursor returns, even if macOS reports a stationary position on A while
+the pointer is elsewhere. This works with pointer recording off.
+
+Without the helper, automatic switching between the two wired computers
+still works. Toggle gaming mode (Left Ctrl + Right Shift + G) **before**
+going to the far-left Mac, and toggle it off once back on the center Mac.
+If the helper drops out during an automatic handoff, firmware **0.138 or
+later** allows two seconds after detecting the loss for reconnection.
+Then rolling right with buttons released and no scrolling resumes absolute
+tracking from the center Mac's left edge. On older firmware reconnect the
+helper or switch wired outputs with F24.
 
 During a trackball handoff, the center Mac's helper temporarily uses a
 macOS display sleep assertion in place of Jitter or Pong. This keeps the
 pointer still and follows DeskHop's existing real-input timeout. Built-in
 trackpads can return the pointer but do not restart that timer.
+
+Firmware **0.141** restores the edge behavior of **0.139**. There is no
+minimum crossing speed. For optional motion recording and offline
+comparisons of switching policies, see the
+[edge recorder and offline replay guide](docs/testing/edge-calibration.md).
 See [keeping the center Mac awake](macos/DeskHopClipboard/README.md#keeping-the-center-mac-awake).
 
 ### Automatic macOS zoom assist (experimental)
 
 On outputs configured as macOS, DeskHop watches for Command + mouse-wheel accessibility zoom gestures. This assumes macOS Accessibility Zoom is enabled and configured to use Command; the firmware cannot distinguish disabled Zoom or an application-specific Command-scroll action. The first such gesture after boot teaches DeskHop which raw wheel direction means zoom in. It then temporarily uses relative mouse reports and prevents pointer-at-the-edge switching, allowing macOS's zoomed viewport to keep following fast pointer movement all the way to the physical edge. The normal explicit output-switch shortcut remains available.
 
-Zoom assist turns itself off after the opposite wheel direction has paid back the inferred zoom-in amount, continues for six extra raw wheel units, and then stays quiet for 250 ms. This deliberate overscroll is how the firmware infers that macOS has returned to 1x without requiring any software on either Mac. Manual gaming mode remains independent. Use ```LEFT CTRL + RIGHT SHIFT + Z``` to clear the active output's inference and relearn its wheel direction if the first gesture after a reboot was zoom out rather than zoom in.
+DeskHop tracks up to 115 raw wheel units of zoom per Mac. Turning the wheel beyond maximum magnification still sends every scroll to macOS, but no longer increases the amount you need to scroll back out. To exit zoom assist, Command-scroll out by the tracked amount plus two extra units, then pause for 150 ms. The next push past the edge can switch computers.
+
+This is an estimate calibrated on one trackball, not a reading of the Mac's zoom level. Manual gaming mode remains independent. Use ```LEFT CTRL + RIGHT SHIFT + Z``` at 1x to reset the active output's estimate. Make the next Command-scroll a zoom-in to teach DeskHop the wheel direction.
 
 ### Screensaver
 
