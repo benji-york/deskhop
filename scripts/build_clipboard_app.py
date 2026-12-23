@@ -128,16 +128,10 @@ def main():
         version = plistlib.loads((contents / 'Info.plist').read_bytes())['CFBundleShortVersionString']
         archive = BUILD / f'DeskHop-Clipboard-{version}.zip'
         run(['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', stage, Path(staging) / archive.name])
+        # Loose bundles anywhere in the checkout can become macOS launcher entries.
+        # Publish only the ZIP. The installer owns the one persistent .app.
         shutil.copyfile(Path(staging) / archive.name, archive)
-        destination = BUILD / app.name
-        if destination.exists():
-            shutil.rmtree(destination)
-        shutil.copytree(app, destination, symlinks=True)
-        distribution = BUILD / stage.name
-        if distribution.exists():
-            shutil.rmtree(distribution)
-        shutil.copytree(stage, distribution, symlinks=True)
-    print(f'Built {destination}\nPackaged {archive}\nNot installed. Login item unchanged. Not notarized.')
+    print(f'Packaged {archive}\nNot notarized.')
 
 
 if __name__ == '__main__':

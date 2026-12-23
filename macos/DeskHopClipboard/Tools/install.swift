@@ -1,5 +1,6 @@
 // Source-build installer. No clipboard access, preferences writes or login registration.
 import AppKit
+import CoreServices
 
 struct InstallError: Error, CustomStringConvertible {
     let description: String
@@ -118,6 +119,8 @@ func install() throws {
     }
     try verify(destination)
     print("Installed \(destination.path)")
+    // Refresh even a same-version rebuild. Register only the final, verified bundle.
+    let registration = LSRegisterURL(destination as CFURL, true)
     if !running.isEmpty {
         try run("/usr/bin/open", ["-g", destination.path])
         print("Restarted the helper using its saved connection settings.")
@@ -125,6 +128,9 @@ func install() throws {
         print("Open DeskHop Clipboard from Applications to configure or connect it.")
     }
     print("Connection preferences and Launch at login were not changed.")
+    guard registration == noErr else {
+        throw InstallError("The app was installed, but Launch Services could not refresh its entry (\(registration)).")
+    }
 }
 
 do { try install() }
