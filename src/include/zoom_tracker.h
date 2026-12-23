@@ -13,12 +13,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Keep all representable unmatched zoom input. A false "still zoomed" result
-   is safe because the explicit output-switch and reset hotkeys remain usable;
-   a false 1x result could unexpectedly switch computers at the screen edge. */
-#define ZOOM_ASSIST_DEBT_CAP        UINT16_MAX
-#define ZOOM_ASSIST_EXIT_OVERSCROLL 6
-#define ZOOM_ASSIST_QUIET_TIME_US   250000
+/* Cap only the inferred zoom-in amount, never the wheel sent to the host.
+   The shortest measured return to 1x was 117 units, including the two
+   extra units required to start the quiet timer. */
+#define ZOOM_ASSIST_DEBT_CAP        115
+#define ZOOM_ASSIST_EXIT_OVERSCROLL 2
+#define ZOOM_ASSIST_QUIET_TIME_US   150000
 #define ZOOM_ASSIST_MODIFIER_TIMEOUT_US 2500000
 
 typedef struct {

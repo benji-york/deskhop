@@ -359,17 +359,20 @@ def scenario_zoom_scroll_debt_and_quiet_exit(s):
     s.advance(300000)
     s.do(0, 'task', ZOOM_TASK)
     expect_zoom(s, active=1, debt=0)  # Repaying debt alone is not an exit.
-    pointer(s, wheel=-5)
-    pump(s)
-    expect_zoom(s, active=1, debt=0, overscroll=5)
+    # This trace also runs on the historical firmware. One extra unit
+    # is insufficient on either version; six is sufficient on both.
     pointer(s, wheel=-1)
+    pump(s)
+    expect_zoom(s, active=1, debt=0, overscroll=1)
+    pointer(s, wheel=-5)
     pump(s)
     expect_zoom(s, active=1, debt=0, overscroll=6, pending=1)
     first_deadline = s.get(0, 'zoom_deadline')
-    s.expect(0, 'zoom_deadline', first_deadline)
+    s.check('range', 0, 'zoom_deadline', 0, s.now + 100000, s.now + 250000)
 
     # A further qualifying wheel event restarts the quiet timer.
-    at(s, first_deadline - 50000)
+    s.advance(75000)
+    last_scroll = s.now
     pointer(s, wheel=-1)
     pump(s)
     expect_zoom(s, active=1, debt=0, overscroll=7, pending=1)
@@ -387,11 +390,86 @@ def scenario_zoom_scroll_debt_and_quiet_exit(s):
     expect_zoom(s, active=0, debt=0)
     for node in (0, 1):
         s.expect(node, 'gaming', 0)
+    # Keep host inputs at identical timestamps across both quiet periods.
+    at(s, last_scroll + 270000)
     key(s)
     pump(s)
     pointer(s, node=0, x=1)
     pump(s)
     s.expect_report(0, ABS_MOUSE_ID, host_mouse(x=16001, y=16000))
+
+
+def scenario_zoom_maximum(s):
+    # Replay measured Command-scroll totals. Even the extra zoom-in reports
+    # after saturation must reach the host with their original magnitudes.
+    attach(s)
+    for output, direction in ((0, 1), (1, -1)):
+        s.do(0, 'select', output)
+        s.advance(10000)
+        for inward, outward in ((168, 120), (132, 123), (127, 117)):
+            key(s, COMMAND)
+            s.advance(5000)
+            for units in (115, inward - 115, -outward):
+                wheel = units * direction
+                pointer(s, wheel=wheel)
+                s.advance(5000)
+                s.expect_report(output, REL_MOUSE_ID, host_mouse(wheel=wheel, relative=True))
+                for node in (0, 1):
+                    s.expect(node, 'zoom_debt', 115 if units > 0 else 0, output)
+            key(s)
+            s.advance(170000)
+            for node in (0, 1):
+                s.expect(node, 'zoom', 0, output)
+                s.expect(node, 'output', output)
+
+
+def scenario_zoom_legacy_peer(s):
+    # An older owner may still advertise more than the local inference cap.
+    attach(s)
+    sync = struct.pack('<BbBBHH', 0, 1, 1, 0, 168, 0)
+    s.do(0, 'packet', 29, sync.hex(), True)
+    pump(s)
+    s.expect(1, 'zoom', 1)
+    s.expect(1, 'zoom_debt', 168)
+
+
+def scenario_zoom_exit_edge_both_ways(s):
+    # Sofle on A, trackball on B. Exercise the real 100 Hz zoom task,
+    # both wheel polarities, and both local and forwarded scrolling.
+    attach(s)
+    for output, edge, push, inward in ((0, 0, -10, 1), (1, 32767, 10, -1)):
+        for node in (0, 1):
+            s.expect(node, 'output', output)
+            s.do(node, 'set', 'x', 0, edge)
+        key(s, COMMAND)
+        s.advance(5000)
+        pointer(s, wheel=4 * inward)
+        s.advance(5000)
+        pointer(s, wheel=-3 * inward)
+        s.advance(300000)
+        pointer(s, x=push)
+        s.advance(5000)
+        for node in (0, 1):
+            s.expect(node, 'output', output)
+            s.expect(node, 'zoom_debt', 1, output)
+
+        pointer(s, wheel=-3 * inward)  # Repay one, overscroll two.
+        s.advance(5000)
+        key(s)
+        s.advance(95000)
+        pointer(s, x=push)
+        s.advance(5000)
+        for node in (0, 1):
+            s.expect(node, 'output', output)
+            s.expect(node, 'zoom_pending', 1, output)
+        s.advance(65000)  # 150 ms plus one task tick and UART delivery.
+        for node in (0, 1):
+            s.expect(node, 'zoom', 0, output)
+            s.expect(node, 'output', output)  # No automatic hop on timeout.
+        pointer(s, x=push)
+        s.advance(10000)
+        for node in (0, 1):
+            s.expect(node, 'output', 1 - output)
 
 
 def scenario_zoom_and_gaming_are_independent(s):
@@ -784,5 +862,5 @@ SCENARIOS = {
 BACKGROUND_FALSE = set(SCENARIOS) - {
     'reboot_three_completed_taps', 'reboot_rejects_extra_modifiers',
     'f24_releases_held_modifiers', 'maintenance_a_picoboot_only',
-    'maintenance_b_picoboot_only',
+    'maintenance_b_picoboot_only', 'zoom_exit_edge_both_ways', 'zoom_maximum',
 }

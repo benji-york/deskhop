@@ -143,14 +143,13 @@ void handle_zoom_assist_msg(uart_packet_t *packet, device_t *state) {
     if (sync->zoom_in_direction < -1 || sync->zoom_in_direction > 1)
         return;
 
-    if (sync->debt > ZOOM_ASSIST_DEBT_CAP)
-        return;
-
     zoom_tracker_t *tracker = &state->zoom_assist[sync->output];
     state->zoom_activation_pending[sync->output] = false;
     tracker->zoom_in_direction = sync->zoom_in_direction;
     tracker->active = sync->active;
     tracker->exit_pending = sync->exit_pending;
+    /* Only the owner caps its estimate. During upgrades an older peer may
+       still report any uint16_t value; mirror its state unchanged. */
     tracker->debt = sync->debt;
     tracker->overscroll = sync->overscroll;
     tracker->exit_deadline = sync->exit_pending
