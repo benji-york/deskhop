@@ -64,6 +64,9 @@ class Helper:
             self.board.clipboard_cdc_receive(byte, self.s.now)
         assert self.board.clipboard_cdc_alive(self.s.now) == valid, 'wrong DHC2 frame disposition'
 
+    def ownership(self, hidden):
+        self.send(frame(9, 'QB', self.session, hidden))
+
     def query(self, flags=KEEP_AWAKE, *, wait=100000):
         self.s.advance(wait)
         data = self.read()
@@ -131,6 +134,121 @@ def enter(s, source):
     event(s, source, x=-1, y=2)
     focus(s, A)
     return helper
+
+
+def uc_takeover(s, source):
+    # Universal Control can hide A's pointer before DeskHop ever sees X=0.
+    # The next physical report can also beat the 5 ms position task.
+    helper = setup(s)
+    event(s, source, x=96, absolute=(100, 16000))
+    helper.ownership(True)
+    event(s, source, x=3)
+    # Even a fresh, exact-right reply must not permit A -> B while hidden.
+    helper.send(frame(8, 'QIIHH', SESSION, *helper.query(), 32767, 16000))
+    event(s, B, x=2)
+    s.do(A, 'set', 'speed', A, 128)
+    for _ in range(3):
+        event(s, B, x=127)
+    s.do(A, 'set', 'speed', A, 1)
+    focus(s, A)
+    # A reply to a query issued while hidden can cross the release in transit.
+    pending = helper.query()
+    helper.ownership(False)
+    helper.reply(pending, x=10000)
+    event(s, B, x=-5)
+    helper.reply(helper.query(), x=20000)
+    event(s, B, x=3, absolute=(20003, 12345))
+    assert helper.read() is None
+    wired_round_trip(s)
+
+
+def uc_stale_return(s):
+    helper = enter(s, B)
+    # Race hide against all three stages of a legacy handoff: query in
+    # flight, answer awaiting the return task, and seeded physical takeover.
+    for stage in ('query', 'answer', 'seed'):
+        reply = frame(8, 'QIIHH', SESSION, *helper.query(), 32767, 10000)
+        if stage != 'query':
+            helper.send(reply)
+        if stage == 'seed':
+            s.advance(10000)
+        helper.ownership(True)
+        helper.ownership(False)  # Both transitions between two task ticks.
+        if stage == 'query':
+            helper.send(reply)
+        event(s, A, x=1)
+        focus(s, A)
+    # A stationary interior coordinate while hidden was the original failure.
+    helper.ownership(True)
+    helper.reply(helper.query(), x=16384)
+    event(s, B, x=-3)
+    helper.ownership(False)
+    event(s, B, x=-2)
+    helper.reply(helper.query(), x=4500)
+    event(s, A, x=1, absolute=(4501, 12345))
+
+
+def uc_switch(s):
+    helper = setup(s)
+    first = len(s.reports(A))
+    helper.ownership(True)
+    pending = helper.query()  # No trackball motion required.
+    assert len(s.reports(A)) == first, 'takeover manufactured host input'
+    tap(s, 0, F24)
+    focus(s, B)
+    helper.reply(pending)
+    helper.ownership(True)  # A's notification while B is selected is stale.
+    event(s, B, output=B, x=1, absolute=(5, 16000))
+    tap(s, 0, F24)
+    focus(s, A)
+    event(s, B, x=2, absolute=(7, 16000))
+    helper.ownership(False)
+    s.advance(100000)
+    assert helper.read() is None, 'ownership leaked through a manual switch'
+
+
+def uc_reconnect(s):
+    helper = setup(s)
+    helper.ownership(True)
+    pending = helper.query()
+    helper.board.clipboard_cdc_close(s.now)
+    helper = Helper(s, session=SESSION + 1)
+    # The previous session never sent "show". Its hold cannot survive a new
+    # opt-in, nor can its last poll authorize a return in this new session.
+    helper.reply(pending)
+    event(s, B, x=3)
+    helper.reply(helper.query(), x=9500)
+    event(s, B, x=1, absolute=(9501, 12345))
+    focus(s, A)
+
+
+def uc_buttons(s):
+    helper = setup(s)
+    event(s, B, buttons=1, absolute=(4, 16000))
+    helper.ownership(True)
+    s.advance(10000)
+    # Never move a held button's release to a different HID interface.
+    event(s, B, absolute=(4, 16000))
+    event(s, B, buttons=2)
+    helper.ownership(False)
+    event(s, B)
+    helper.reply(helper.query(), x=11000)
+    event(s, B, x=1, absolute=(11001, 12345))
+
+
+def uc_malformed(s, invalid):
+    helper = setup(s, enable=invalid != 'no opt-in')
+    data = bytearray(frame(9, 'QB', SESSION, 1))
+    if invalid == 'session':
+        data[8] ^= 1
+    elif invalid == 'state':
+        data[16] = 2
+    elif invalid == 'reserved':
+        data[17] = 1
+    helper.send(data, valid=False)
+    s.advance(30000)
+    event(s, B, x=3, absolute=(7, 16000))
+    focus(s, A)
 
 
 def round_trip(s, source):
@@ -477,8 +595,14 @@ def no_helper(s):
     wired_round_trip(s)
 
 
-def lost_helper(s, expired):
-    helper = enter(s, B)
+def lost_helper(s, expired, hidden):
+    if hidden:
+        helper = setup(s)
+        helper.ownership(True)
+        event(s, B, y=2)
+        helper.query()
+    else:
+        helper = enter(s, B)
     if expired:
         s.advance(3100000)  # Silent peer: wait for the normal heartbeat lease.
         assert not helper.board.clipboard_cdc_alive(s.now)
@@ -514,6 +638,7 @@ def lost_helper(s, expired):
 
 def other_layout(s, **layout):
     helper = setup(s, **layout)
+    helper.ownership(True)
     event(s, B, x=-4, absolute=(0, 16000))
     pointer(s, B, x=-2)
     s.advance(100000)
@@ -534,16 +659,20 @@ def main():
     parser.add_argument('--library', required=True)
     parser.add_argument('--seed', type=int, default=1)
     args = parser.parse_args()
-    cases = [(case, {'source': source}) for case in (round_trip, stale, detach_during_handoff)
+    cases = [(case, {'source': source}) for case in (uc_takeover, round_trip, stale, detach_during_handoff)
              for source in (A, B)]
     cases += [(right_edge_push, {'source': source, 'split': split})
               for source in (A, B) for split in (True, False)]
     cases += [(trackpad_return, {'move': move}) for move in (False, True)]
     cases += [(case, {}) for case in
-              (right_edge_guards, right_edge_modes, stale_position_and_reconnect,
+              (uc_stale_return, uc_switch, uc_reconnect, uc_buttons,
+               right_edge_guards, right_edge_modes, stale_position_and_reconnect,
                keepawake_controls, keepawake_timeout,
                explicit_switch, entry_guards, unarmed, no_helper)]
-    cases += [(lost_helper, {'expired': expired}) for expired in (False, True)]
+    cases += [(lost_helper, {'expired': expired, 'hidden': hidden})
+              for expired in (False, True) for hidden in (False, True)]
+    cases += [(uc_malformed, {'invalid': invalid})
+              for invalid in ('no opt-in', 'session', 'state', 'reserved')]
     # Wrong session, X at the edge, either axis beyond range, nonzero padding.
     cases += [(malformed, {'offset': offset, 'value': value}) for offset, value in
               ((8, b'\0'), (24, b'\0\0'), (25, b'\x80'), (27, b'\x80'), (28, b'\x01'))]

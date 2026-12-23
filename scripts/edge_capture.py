@@ -16,7 +16,7 @@ import time
 from deskhop_update.console import Console, PROMPT, parse_status, require
 from edge_replay import BUTTON, EDGES, GESTURES, ON_EDGE, validate
 
-BUILD = '0.142'
+BUILD = '0.143'
 INSTRUCTIONS = {
     'flick': 'Flick briskly through the edge as if switching computers.',
     'normal': 'Roll across at your usual switching speed.',

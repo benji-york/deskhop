@@ -108,11 +108,12 @@ typedef struct {
 } config_t;
 
 
-/* Core 1 owns pointer integration. The helper exchanges only a request and
- * its matching answer with core 0 under firmware_update_lock. Never persisted. */
+/* Core 1 owns pointer integration. Helper ownership and position exchanges
+ * with core 0 use firmware_update_lock. Never persisted. */
 typedef struct {
     bool route_here, peer_routes;  // Core 1, negotiated via mouse button sync
     bool enabled;                  // Core 0, scoped to a live helper connection
+    bool uc_owned;                 // Universal Control took A's pointer this session
     bool active, held, keep_awake; // Core 1 publishes to core 0
     bool edge_only;                // Only rightward motion since this query
     uint32_t excursion, query;

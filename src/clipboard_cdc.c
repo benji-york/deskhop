@@ -41,6 +41,7 @@ void clipboard_cdc_close(uint64_t now) {
         pointer_return_t *r = &global_state.pointer_return;
         firmware_update_lock();
         r->enabled = false;
+        r->uc_owned = false;
         r->position_until = 0;
         r->query = 0;
         r->x = 0;
@@ -117,7 +118,7 @@ static bool dispatch(uint64_t now) {
            query. Discard it without interrupting the clipboard session. */
         pointer_return_t *r = &global_state.pointer_return;
         firmware_update_lock();
-        if (r->active && r->excursion == excursion && r->query == query
+        if (r->active && !r->uc_owned && r->excursion == excursion && r->query == query
             && now < r->reply_deadline) {
             r->query = 0;
             if (!r->edge_only || x == MAX_SCREEN_COORD) {
@@ -128,6 +129,26 @@ static bool dispatch(uint64_t now) {
                 if (r->edge_only)
                     r->reply_deadline = now + _MS(30);
             }
+        }
+        firmware_update_unlock();
+        return true;
+    }
+    case 9: {  // A's helper reports a Universal Control takeover or return.
+        if (!channel.pointer_enabled || get(p, 8) != channel.session || p[8] > 1
+            || !zeros(p + 9, 47))
+            return false;
+        pointer_return_t *r = &global_state.pointer_return;
+        firmware_update_lock();
+        bool owned = p[8] && global_state.board_role == OUTPUT_A
+            && global_state.active_output == OUTPUT_A;
+        if (owned != r->uc_owned) {
+            r->uc_owned = owned;
+            /* Invalidate outstanding polls, exact-edge replies and already
+               staged positions on BOTH transitions. Show is not a position:
+               only a new query can authorize a return to absolute input. */
+            r->query = 0;
+            r->x = 0;
+            r->position_until = 0;
         }
         firmware_update_unlock();
         return true;

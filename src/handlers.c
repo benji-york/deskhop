@@ -274,10 +274,12 @@ static void handle_mouse_uart_report(uart_packet_t *packet, device_t *state, boo
        would treat coordinates as deltas. Retain the logical position and send
        a zero-motion relative wheel report instead; the next input carries the
        ordinary movement after state synchronization. */
-    if (source_report && state->pointer_return.active) {
-        /* Legacy motion already in flight must not reassert the edge.
-           Button state is still authoritative, even during negotiation. */
+    bool was_active = state->pointer_return.active;
+    if (source_report)
         pointer_return_input(state, 0, before);
+    if (source_report && (was_active || state->pointer_return.active)) {
+        /* Legacy motion already in flight must not reassert the edge,
+           including the first report after a helper takeover. */
         if (report.mode != RELATIVE) {
             report.x = report.y = 0;
             report.mode = RELATIVE;
