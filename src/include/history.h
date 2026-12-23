@@ -26,7 +26,34 @@ typedef enum {
     HISTORY_TRANSFER_COUNT,
     HISTORY_CLIPBOARD,
     HISTORY_BOOTLOADER_HOTKEY,
+    HISTORY_EDGE_REJECTED,
 } history_type_t;
+
+/* a = active output (not necessarily the reporting board); b = reason and
+ * flags. Zoom rows store debt in value[15:0], overscroll in value[31:16]. */
+typedef enum {
+    EDGE_REJECT_THRESHOLD = 1,
+    EDGE_REJECT_SWITCH_LOCK,
+    EDGE_REJECT_GAMING,
+    EDGE_REJECT_POINTER_RETURN,
+    EDGE_REJECT_ZOOM,
+    EDGE_REJECT_ZOOM_PENDING,
+    EDGE_REJECT_ZOOM_QUIET,
+    EDGE_REJECT_BUTTONS,
+    EDGE_REJECT_ZOOM_SCROLL,
+    EDGE_REJECT_RECOVERY,
+    EDGE_REJECT_CALIBRATION,
+} edge_reject_reason_t;
+
+#define EDGE_REJECT_REASON_MASK 0x1fu
+#define EDGE_REJECT_RIGHT       0x20u
+#define EDGE_REJECT_ZOOM_POS    0x40u
+#define EDGE_REJECT_ZOOM_NEG    0x80u
+
+static inline bool edge_rejection_has_zoom(unsigned reason) {
+    return reason == EDGE_REJECT_ZOOM || reason == EDGE_REJECT_ZOOM_PENDING
+        || reason == EDGE_REJECT_ZOOM_QUIET || reason == EDGE_REJECT_ZOOM_SCROLL;
+}
 
 /* Source observations, not receiver commit or delivery acknowledgements.
  * Existing event IDs and the fixed history wire record stay unchanged. */

@@ -472,6 +472,78 @@ def scenario_zoom_exit_edge_both_ways(s):
             s.expect(node, 'output', 1 - output)
 
 
+def scenario_edge_rejection_history(s):
+    """A reads B's decision history, including when B routed motion to A."""
+    from test_peer_history import request, result, release
+    from test_transport import config_frame
+
+    attach(s)  # Keyboard on A, trackball on B, no helper.
+    for node in (0, 1):
+        s.do(node, 'set', 'config_mode', 0, 1)
+        for field, value in ((17, 1), (47, 2), (77, 2)):  # A left, B right, threshold 2.
+            s.do(node, 'vendor', config_frame(21, bytes([field, value])))
+        s.do(node, 'set', 'config_mode', 0, 0)
+        s.do(node, 'set', 'x', 0, 0)
+    s.advance(10000)
+    s.do(1, 'history_clear')
+
+    def push(dx, output, buttons=0):
+        pointer(s, x=dx, buttons=buttons)
+        s.advance(5000)
+        for node in (0, 1):
+            s.expect(node, 'output', output)
+
+    push(-10, 0)  # Unconnected outer edge, not a rejected switch.
+    for node in (0, 1):
+        s.do(node, 'set', 'x', 0, 32767)
+    push(2, 0)
+    push(10, 0, buttons=1)
+    push(0, 0)
+    push(10, 1)
+    key(s, COMMAND)
+    s.advance(5000)
+    pointer(s, wheel=-4)
+    s.advance(5000)
+    # A burst longer than the entire 64-entry history must cost one slot.
+    for _ in range(100):
+        pointer(s, x=-10)
+        s.advance(1000)
+    s.expect(1, 'output', 1)
+    s.expect_report(1, REL_MOUSE_ID, host_mouse(x=-10, relative=True))
+    s.advance(450000)
+    push(-10, 1)  # >500 ms since first push, but not the last: same burst.
+    s.advance(500000)
+    push(-10, 1)  # A new attempt must be visible even for the same reason.
+    pointer(s, wheel=6)
+    s.advance(5000)
+    key(s)
+    push(-10, 1)  # Debt paid, still waiting for the quiet timer.
+    s.advance(200000)
+    push(-10, 0)
+
+    request(s, 0, 7004, 16)
+    s.advance(800000)
+    result(s, 0, 7004)
+    s.expect(0, 'history_overwritten', 0)
+    s.expect(0, 'history_gap_mask', 0)
+    # Wire contract: type 2 = local switch, 21 = rejected, bit 5 = right,
+    # bit 7 = negative zoom-in, low/high 16 bits = debt/overscroll.
+    decisions = [(s.get(0, 'history_event_type', i), s.get(0, 'history_event_a', i),
+                  s.get(0, 'history_event_b', i), s.get(0, 'history_event_value', i))
+                 for i in range(s.get(0, 'history_count'))
+                 if s.get(0, 'history_event_type', i) in (2, 21)]
+    assert decisions == [
+        (21, 0, 0x20 | 1, 0),  # threshold
+        (21, 0, 0x20 | 8, 0),  # held button
+        (2, 0, 1, 0),
+        (21, 1, 0x80 | 5, 4),  # active zoom
+        (21, 1, 0x80 | 5, 4),  # second attempt
+        (21, 1, 0x80 | 7, 2 << 16),  # quiet timer
+        (2, 1, 0, 0),
+    ], decisions
+    release(s, 0)
+
+
 def scenario_zoom_and_gaming_are_independent(s):
     attach(s)
     key(s, CTRL_SHIFT, G)
@@ -863,4 +935,5 @@ BACKGROUND_FALSE = set(SCENARIOS) - {
     'reboot_three_completed_taps', 'reboot_rejects_extra_modifiers',
     'f24_releases_held_modifiers', 'maintenance_a_picoboot_only',
     'maintenance_b_picoboot_only', 'zoom_exit_edge_both_ways', 'zoom_maximum',
+    'edge_rejection_history',
 }

@@ -229,6 +229,14 @@ typedef struct {
     zoom_tracker_t zoom_assist[NUM_SCREENS];
     bool zoom_activation_pending[NUM_SCREENS]; // Non-owner waits for authoritative state sync
 
+    /* Core 1 only. Coalesce repeated wired-edge reports within one push. */
+    struct {
+        uint64_t last_us;
+        uint32_t selection;
+        uint16_t seen;
+        uint8_t output, direction;
+    } edge_rejection;
+
     /* Onboard LED blinky (provide feedback when e.g. mouse connected) */
     int32_t  blinks_left;     // How many blink transitions are left
     uint32_t last_led_change; // Timestamp of the last time led state transitioned

@@ -582,8 +582,30 @@ CLIPBOARD_PHASES = ('trigger', 'admitted', 'rejected', 'pull', 'offer', 'grant',
 CLIPBOARD_REASONS = ('none', 'uninitialized', 'host_disconnected', 'suspended', 'config_mode', 'maintenance', 'update_active', 'focus_invalid', 'led_unknown', 'caps_on', 'busy', 'helper_missing', 'input_held', 'counter_limit', 'non_bare', 'incomplete_report', 'focus_changed', 'usb_changed', 'helper_expired', 'peer_expired', 'deadline', 'physical_input', 'helper_closed', 'peer_restarted', 'protocol', 'binding', 'stale', 'empty', 'non_text', 'oversize', 'unsupported', 'unavailable', 'peer_cancelled', 'payload_invalid', 'host_reset', 'data_state', 'data_order', 'data_crc', 'control_order')
 
 
+def _parse_edge_rejected(rest):
+    # The board recording a physical push can differ from the selected output.
+    fields = ("output", "direction", "reason")
+    if rest.count(" ") > 2:
+        fields += ("debt", "overscroll", "zoom_in")
+    values = ordered_fields(rest, fields)
+    require(values["output"] in ("A", "B") and values["direction"] in ("left", "right"),
+            "invalid edge output/direction")
+    zoom = values["reason"] in ("zoom", "zoom_pending", "zoom_quiet", "zoom_scroll")
+    require(zoom or values["reason"] in ("threshold", "switch_lock", "gaming", "pointer_return",
+                                         "buttons", "recovery", "calibration"), "invalid edge reason")
+    require(zoom == ("zoom_in" in values), "unexpected or missing edge zoom details")
+    if zoom:
+        for key in ("debt", "overscroll"):
+            values[key] = decimal(values[key], 65535, f"edge {key}")
+        require(values["zoom_in"] in ("-1", "0", "1"), "invalid edge zoom direction")
+        values["zoom_in"] = int(values["zoom_in"])
+    return {"event": "edge_rejected", **values}
+
+
 def _parse_event(text):
     name, _, rest = text.partition(" ")
+    if name == "edge_rejected":
+        return _parse_edge_rejected(rest)
     if name == "clipboard":
         values = ordered_fields(rest, ("phase", "reason"))
         require(values["phase"] in CLIPBOARD_PHASES and values["reason"] in CLIPBOARD_REASONS,

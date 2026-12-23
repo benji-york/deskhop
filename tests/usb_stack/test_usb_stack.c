@@ -1709,6 +1709,53 @@ static void cdc_clipboard_history_fields(void) {
     CHECK(!strstr(cdc_bytes, "4294967295"));
 }
 
+static void cdc_edge_rejection_fields(void) {
+    static const struct {
+        uint8_t reason_flags;
+        uint32_t value;
+        const char *expected;
+    } cases[] = {
+        {EDGE_REJECT_THRESHOLD, 0, "threshold"},
+        {EDGE_REJECT_SWITCH_LOCK, 0, "switch_lock"},
+        {EDGE_REJECT_GAMING, 0, "gaming"},
+        {EDGE_REJECT_POINTER_RETURN, 0, "pointer_return"},
+        {EDGE_REJECT_ZOOM | EDGE_REJECT_ZOOM_NEG, 115, "zoom debt=115 overscroll=0 zoom_in=-1"},
+        {EDGE_REJECT_ZOOM_PENDING, 0, "zoom_pending debt=0 overscroll=0 zoom_in=0"},
+        {EDGE_REJECT_ZOOM_QUIET | EDGE_REJECT_ZOOM_POS, 2u << 16, "zoom_quiet debt=0 overscroll=2 zoom_in=1"},
+        {EDGE_REJECT_BUTTONS, 0, "buttons"},
+        {EDGE_REJECT_ZOOM_SCROLL | EDGE_REJECT_ZOOM_NEG, UINT32_MAX,
+         "zoom_scroll debt=65535 overscroll=65535 zoom_in=-1"},
+        {EDGE_REJECT_RECOVERY, 0, "recovery"},
+        {EDGE_REJECT_CALIBRATION, 0, "calibration"},
+    };
+    unsigned count = sizeof(cases) / sizeof(cases[0]);
+    diagnostic_history_init();
+    console_now_us = 1000000;
+    for (unsigned i = 0; i < count; ++i)
+        diagnostic_history_record(HISTORY_EDGE_REJECTED, OUTPUT_B, cases[i].reason_flags, cases[i].value);
+    cdc_capture_clear();
+    cdc_send("history\n");
+    history_frame(count, 0);
+    for (unsigned i = 0; i < count; ++i) {
+        char row[192];
+        snprintf(row, sizeof(row), "board=A seq=%u uptime_ms=1000 age_ms=0 event=edge_rejected "
+                 "output=B direction=left reason=%s\r\n", i + 1, cases[i].expected);
+        CHECK(strstr(cdc_bytes, row));
+    }
+
+    diagnostic_history_init();
+    diagnostic_history_record(HISTORY_EDGE_REJECTED, OUTPUT_A, 0, 0);
+    diagnostic_history_record(HISTORY_EDGE_REJECTED, OUTPUT_A, EDGE_REJECT_REASON_MASK, 0);
+    diagnostic_history_record(HISTORY_EDGE_REJECTED, OUTPUT_A,
+                              EDGE_REJECT_ZOOM | EDGE_REJECT_ZOOM_POS | EDGE_REJECT_ZOOM_NEG, 0);
+    diagnostic_history_record(HISTORY_EDGE_REJECTED, 255, EDGE_REJECT_GAMING, 0);
+    diagnostic_history_record(HISTORY_EDGE_REJECTED, OUTPUT_B, EDGE_REJECT_BUTTONS, UINT32_MAX);
+    cdc_capture_clear();
+    cdc_send("history\n");
+    history_frame(5, 0);
+    CHECK(occurrences("event=edge_rejected invalid\r\n") == 5);
+}
+
 static void cdc_history_stalled_reader_and_hid(void) {
     history_fill(64);
     cdc_capture_clear();
@@ -1804,6 +1851,11 @@ static void cdc_history_interleaving(void) {
     const unsigned peer_ages[] = {950, 600, 500, 50};
     for (unsigned i = 0; i < 4; ++i)
         history_peer_result.snapshot.events[i].time_us = 90000000 - peer_ages[i] * 1000;
+    history_event_t *blocked = &history_peer_result.snapshot.events[0];
+    blocked->type = HISTORY_EDGE_REJECTED;
+    blocked->a = OUTPUT_A;
+    blocked->b = EDGE_REJECT_RIGHT | EDGE_REJECT_ZOOM | EDGE_REJECT_ZOOM_POS;
+    blocked->value = 7;
     cdc_capture_clear();
     cdc_send("history 4\n");
     CHECK(history_peer_pending && history_peer_limit == 4);
@@ -1816,7 +1868,7 @@ static void cdc_history_interleaving(void) {
     CHECK(strstr(cdc_bytes, "peer=ok\r\npeer_capture_bound_us=5000\r\n") != NULL);
     CHECK(history_peer_releases == releases_before + 1 && !history_peer_borrowed);
     const char *expected[] = {
-        "board=B seq=51 uptime_ms=89050 age_ms=950 event=",
+        "board=B seq=51 uptime_ms=89050 age_ms=950 event=edge_rejected output=A direction=right reason=zoom debt=7 overscroll=0 zoom_in=1\r\n",
         "board=A seq=1 uptime_ms=100 age_ms=900 event=",
         "board=A seq=2 uptime_ms=400 age_ms=600 event=",
         "board=B seq=52 uptime_ms=89400 age_ms=600 event=",
@@ -2909,6 +2961,8 @@ int main(void) {
     cdc_runtime_history_fields();
     cdc_transfer_history_fields();
     cdc_clipboard_history_fields();
+    scenario = "CDC edge rejection reasons and zoom metadata";
+    cdc_edge_rejection_fields();
     scenario = "CDC history stalled reader and HID progress";
     cdc_history_stalled_reader_and_hid();
     scenario = "CDC history close discards frozen window";

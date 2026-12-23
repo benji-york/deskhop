@@ -400,6 +400,38 @@ static uint64_t history_age(const peer_history_snapshot_t *snapshot, unsigned in
     return snapshot->sampled_at_us - snapshot->events[index].time_us;
 }
 
+/* The board that evaluated the edge need not be the selected output.
+ * Decode both local and peer rows here, never on the mouse-report path. */
+static void append_edge_rejection(const history_event_t *event) {
+    static const char *const names[] = {
+        [EDGE_REJECT_THRESHOLD] = "threshold",
+        [EDGE_REJECT_SWITCH_LOCK] = "switch_lock",
+        [EDGE_REJECT_GAMING] = "gaming",
+        [EDGE_REJECT_POINTER_RETURN] = "pointer_return",
+        [EDGE_REJECT_ZOOM] = "zoom",
+        [EDGE_REJECT_ZOOM_PENDING] = "zoom_pending",
+        [EDGE_REJECT_ZOOM_QUIET] = "zoom_quiet",
+        [EDGE_REJECT_BUTTONS] = "buttons",
+        [EDGE_REJECT_ZOOM_SCROLL] = "zoom_scroll",
+        [EDGE_REJECT_RECOVERY] = "recovery",
+        [EDGE_REJECT_CALIBRATION] = "calibration",
+    };
+    unsigned reason = event->b & EDGE_REJECT_REASON_MASK;
+    unsigned sign = event->b & (EDGE_REJECT_ZOOM_POS | EDGE_REJECT_ZOOM_NEG);
+    bool zoom = edge_rejection_has_zoom(reason);
+    if (event->a > 1 || reason >= sizeof(names) / sizeof(names[0]) || !names[reason]
+        || sign == (EDGE_REJECT_ZOOM_POS | EDGE_REJECT_ZOOM_NEG)
+        || (!zoom && (sign || event->value))) {
+        append("edge_rejected invalid");
+        return;
+    }
+    appendf("edge_rejected output=%c direction=%s reason=%s", output_name(event->a),
+            event->b & EDGE_REJECT_RIGHT ? "right" : "left", names[reason]);
+    if (zoom)
+        appendf(" debt=%u overscroll=%u zoom_in=%d", (unsigned)(event->value & 0xffff),
+                (unsigned)(event->value >> 16), sign == EDGE_REJECT_ZOOM_NEG ? -1 : !!sign);
+}
+
 static void append_history_row(const peer_history_snapshot_t *snapshot, unsigned index) {
     uint64_t seq = snapshot->window.first_seq + index;
     if (snapshot->gap_mask & (UINT64_C(1) << index)) {
@@ -419,6 +451,9 @@ static void append_history_row(const peer_history_snapshot_t *snapshot, unsigned
         break;
     case HISTORY_BOOTLOADER_HOTKEY:
         appendf("bootloader_hotkey target=%c", output_name(event.a));
+        break;
+    case HISTORY_EDGE_REJECTED:
+        append_edge_rejection(&event);
         break;
     case HISTORY_OUTPUT_LOCAL:
     case HISTORY_OUTPUT_PEER:

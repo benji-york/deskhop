@@ -308,6 +308,37 @@ class ParserTests(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(c.ProtocolError):
                 c.validate_history(raw.replace(old, new, 1), self.identities)
 
+    def test_edge_rejections_can_describe_either_output_from_either_board(self):
+        reasons = ("threshold", "switch_lock", "gaming", "pointer_return", "buttons",
+                   "recovery", "calibration")
+        zoom = ("zoom", "zoom_pending", "zoom_quiet", "zoom_scroll")
+        for board, output, direction in (("A", "B", "left"), ("B", "A", "right")):
+            prefix = f"edge_rejected output={output} direction={direction} reason="
+            events = [prefix + reason for reason in reasons]
+            signs = (-1, 0, 1, -1)
+            events += [prefix + f"{reason} debt=65535 overscroll=0 zoom_in={sign}"
+                       for reason, sign in zip(zoom, signs)]
+            parsed = c.validate_history(history(local=board, events=events), self.identities)
+            rows = [r for r in parsed["rows"] if r["event"] == "edge_rejected"]
+            self.assertEqual([r["reason"] for r in rows], list(reasons + zoom))
+            for row in rows:
+                self.assertEqual((row["board"], row["output"], row["direction"]), (board, output, direction))
+            self.assertTrue(all("debt" not in row for row in rows[:len(reasons)]))
+            self.assertEqual([(r["debt"], r["overscroll"], r["zoom_in"]) for r in rows[len(reasons):]],
+                             [(65535, 0, sign) for sign in signs])
+
+    def test_edge_rejections_reject_malformed_events(self):
+        details = " debt=115 overscroll=0 zoom_in=-1"
+        row = "edge_rejected output=B direction=left reason=zoom" + details
+        for old, new in (("output=B", "output=C"), ("left", "up"), ("reason=zoom", "reason=unknown"),
+                         ("reason=zoom", "reason=gaming"), (details, ""), ("zoom" + details, "unknown"),
+                         ("debt=115", "debt=65536"), ("overscroll=0", "overscroll=-1"),
+                         ("overscroll=0", "overscroll=65536"), ("zoom_in=-1", "zoom_in=2"),
+                         ("zoom_in=-1", "zoom_in=-0"), ("debt=115 overscroll=0", "overscroll=0 debt=115"),
+                         ("zoom_in=-1", "zoom_in=-1 extra=1"), ("zoom_in=-1", "zoom_in=-1 zoom_in=1")):
+            with self.subTest(old=old, new=new), self.assertRaises(c.ProtocolError):
+                c.validate_history(history(events=(row.replace(old, new),)), self.identities)
+
     def test_transfer_history_profiles_are_retained_and_role_independent(self):
         for role in ("A", "B"):
             with self.subTest(role=role):

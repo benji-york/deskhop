@@ -11,6 +11,7 @@
 
 #include "main.h"
 #include "clipboard.h"
+#include "diagnostic_history.h"
 #include "edge_trace.h"
 #include <math.h>
 #include <limits.h>
@@ -19,42 +20,45 @@
 #define MACOS_SWITCH_MOVE_COUNT 5
 #define ACCEL_POINTS 7
 #define MOUSE_CRITICAL_QUEUE_TIMEOUT_US 100000
+#define EDGE_PUSH_GAP_US 500000u
 
-static uint16_t get_jump_threshold(const output_t *output, enum screen_pos_e direction,
-                                   uint16_t jump_threshold) {
-    const uint16_t NO_JUMP_THRESHOLD = 0;
+/* One event per reason during a continuous push, even if e.g. scrolling
+ * alternates with movement. The deciding Pico can be driving the other Mac.
+ * No allocation, serial traffic or formatting on the motion path. */
+static void reject_edge(device_t *state, int direction, edge_reject_reason_t reason) {
+    _Static_assert(EDGE_REJECT_CALIBRATION < 16, "edge reason mask is too small");
+    uint8_t output = state->active_output;
+    uint64_t now = time_us_64();
+    uint16_t bit = 1u << reason;
+    if (now - state->edge_rejection.last_us >= EDGE_PUSH_GAP_US
+        || state->edge_rejection.selection != state->selection.counter
+        || state->edge_rejection.output != output || state->edge_rejection.direction != direction) {
+        state->edge_rejection.seen = 0;
+        state->edge_rejection.selection = state->selection.counter;
+        state->edge_rejection.output = output;
+        state->edge_rejection.direction = direction;
+    }
+    state->edge_rejection.last_us = now;
+    if (state->edge_rejection.seen & bit)
+        return;
+    state->edge_rejection.seen |= bit;
 
-    /* If on non-main local screen, every possible switch is local */
-    if (output->screen_index > 1)
-        return NO_JUMP_THRESHOLD;
-
-    /* If on main screen but going away from the border, switch is local */
-    if (output->pos == direction && output->screen_index == 1)
-        return NO_JUMP_THRESHOLD;
-
-    /* ... in all other cases, switch is non-local (jump to another pc) */
-    return jump_threshold;
+    uint8_t flags = reason | (direction == RIGHT ? EDGE_REJECT_RIGHT : 0);
+    uint32_t value = 0;
+    if (edge_rejection_has_zoom(reason)) {
+        const zoom_tracker_t *z = &state->zoom_assist[output];
+        flags |= z->zoom_in_direction > 0 ? EDGE_REJECT_ZOOM_POS
+               : z->zoom_in_direction < 0 ? EDGE_REJECT_ZOOM_NEG : 0;
+        value = z->debt | ((uint32_t)z->overscroll << 16);
+    }
+    diagnostic_history_record(HISTORY_EDGE_REJECTED, output, flags, value);
 }
 
-/* Check if our upcoming mouse movement would result in having to switch outputs */
-static enum screen_pos_e is_screen_switch_needed(const output_t *output, int position,
-                                                 int offset, uint16_t jump_threshold) {
-    enum screen_pos_e direction = (offset < 0) ? LEFT : RIGHT;
-
-    /* No position offset implies no switch needed. */
-    if (offset == 0)
-        return NONE;
-
-    /* Local switches (virtual desktop changes) have no gap, only cross-output jumps use threshold */
-    uint16_t threshold = get_jump_threshold(output, direction, jump_threshold);
-
-    if ((int64_t)position + offset < MIN_SCREEN_COORD - threshold)
-        return LEFT;
-
-    if ((int64_t)position + offset > MAX_SCREEN_COORD + threshold)
-        return RIGHT;
-
-    return NONE;
+/* Only the main desktop's shared edge can reach the other computer.
+ * An outer edge or a local desktop transition is not a rejected hop. */
+static bool wired_edge(const output_t *output, int direction) {
+    return output->screen_index == 1 && output->pos != direction
+        && (output->pos == LEFT || output->pos == RIGHT);
 }
 
 /* Move mouse coordinate 'position' by 'offset', but don't fall off the screen */
@@ -163,7 +167,8 @@ static int32_t canonical_mouse_axis(int32_t value) {
 }
 
 /* Returns LEFT if need to jump left, RIGHT if right, NONE otherwise */
-enum screen_pos_e update_mouse_position(device_t *state, mouse_values_t *values) {
+static enum screen_pos_e update_mouse_position(device_t *state, mouse_values_t *values,
+                                              bool *wired) {
     uint8_t active_output = state->active_output;
     if (active_output >= NUM_SCREENS)
         return NONE;
@@ -184,9 +189,19 @@ enum screen_pos_e update_mouse_position(device_t *state, mouse_values_t *values)
     int offset_x = scaled_mouse_offset(values->move_x, acceleration_factor, current->speed_x >> reduce_speed);
     int offset_y = scaled_mouse_offset(values->move_y, acceleration_factor, current->speed_y >> reduce_speed);
 
-    /* Determine if our upcoming movement would stay within the screen */
-    enum screen_pos_e switch_direction = is_screen_switch_needed(current, state->pointer_x,
-                                                                 offset_x, config.jump_threshold);
+    /* Reaching the last pixel isn't a crossing. Preserve the old strict
+     * overshoot test, including the per-report threshold on wired edges. */
+    int64_t next_x = (int64_t)state->pointer_x + offset_x;
+    enum screen_pos_e switch_direction = NONE;
+    if (offset_x && (next_x < MIN_SCREEN_COORD || next_x > MAX_SCREEN_COORD)) {
+        switch_direction = next_x < MIN_SCREEN_COORD ? LEFT : RIGHT;
+        *wired = wired_edge(current, switch_direction);
+        if (*wired && next_x >= MIN_SCREEN_COORD - config.jump_threshold
+            && next_x <= MAX_SCREEN_COORD + config.jump_threshold) {
+            reject_edge(state, switch_direction, EDGE_REJECT_THRESHOLD);
+            switch_direction = NONE;
+        }
+    }
 
     /* Update movement */
     state->pointer_x = move_and_keep_on_screen(state->pointer_x, offset_x);
@@ -478,16 +493,35 @@ void do_screen_switch(device_t *state, int direction) {
     /* Zoom assist uses relative reports so macOS can keep panning a zoomed
        viewport at the physical screen edge. Pointer-based switching must stay
        disabled until the user deliberately zooms all the way back out. */
-    if (state->switch_lock || state->gaming_mode || state->pointer_return.active
-        || zoom_assist_is_active(state))
+    edge_reject_reason_t reason = 0;
+    if (state->switch_lock)
+        reason = EDGE_REJECT_SWITCH_LOCK;
+    else if (state->gaming_mode)
+        reason = EDGE_REJECT_GAMING;
+    else if (state->pointer_return.active)
+        reason = EDGE_REJECT_POINTER_RETURN;
+    else if (zoom_assist_is_active(state)) {
+        if (state->zoom_activation_pending[active_output])
+            reason = EDGE_REJECT_ZOOM_PENDING;
+        else if (state->zoom_assist[active_output].exit_pending)
+            reason = EDGE_REJECT_ZOOM_QUIET;
+        else
+            reason = EDGE_REJECT_ZOOM;
+    }
+    if (reason) {
+        if (wired_edge(output, direction))
+            reject_edge(state, direction, reason);
         return;
+    }
 
     /* We want to jump in the direction of the other computer */
     if (output->pos != direction) {
         if (output->screen_index == 1) { /* We are at the border -> switch outputs */
             /* No switching allowed if mouse button is held. Should only apply to the border! */
-            if (state->mouse_buttons)
+            if (state->mouse_buttons) {
+                reject_edge(state, direction, EDGE_REJECT_BUTTONS);
                 return;
+            }
 
             switch_to_another_pc(state, &config, active_output, 1 - active_output, direction);
         }
@@ -686,15 +720,19 @@ static void route_mouse_values(device_t *state, mouse_values_t values, uint8_t p
 
     /* Calculate and update mouse pointer movement. */
     uint16_t before_x = state->pointer_x;
-    enum screen_pos_e switch_direction = update_mouse_position(state, &values);
+    bool wired = false;
+    enum screen_pos_e switch_direction = update_mouse_position(state, &values, &wired);
     if (edge_trace_armed() && CURRENT_BOARD_IS_ACTIVE_OUTPUT) {
         uint8_t flags = (previous_buttons || state->mouse_buttons ? EDGE_BUTTON : 0)
                       | (values.wheel || values.pan ? EDGE_SCROLL : 0);
         if (edge_trace_record(values.move_x, values.move_y, before_x,
                               state->pointer_x, state->pointer_y, flags,
                               switch_direction == RIGHT && !state->mouse_buttons,
-                              time_us_64()))
+                              time_us_64())) {
+            if (wired && switch_direction != NONE)
+                reject_edge(state, switch_direction, EDGE_REJECT_CALIBRATION);
             switch_direction = NONE;
+        }
     }
 
     if (!CURRENT_BOARD_IS_ACTIVE_OUTPUT && !position_changed) {
@@ -737,8 +775,15 @@ static void route_mouse_values(device_t *state, mouse_values_t values, uint8_t p
     /* On the first forwarded Command-scroll event, the active-output Pico has
        not mirrored the newly active state back yet. Suppress a coincident edge
        crossing locally so that first zoom gesture cannot hop computers. */
-    if (switch_direction != NONE && !zoom_scroll && !recovering)
+    if (switch_direction == NONE)
+        return;
+    if (zoom_scroll || recovering) {
+        if (wired)
+            reject_edge(state, switch_direction,
+                        zoom_scroll ? EDGE_REJECT_ZOOM_SCROLL : EDGE_REJECT_RECOVERY);
+    } else {
         do_screen_switch(state, switch_direction);
+    }
 }
 
 /* ==================================================== *
