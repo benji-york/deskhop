@@ -27,7 +27,7 @@ final class PreviewLogin: LoginService {
     func register() { state = .enabled }
     func unregister() { state = .disabled }
 }
-final class AppModel: ObservableObject {
+final class AppModel: ObservableObject, ControlTarget {
     @Published var port = ""
     @Published var boardID = ""
     @Published var build = "0.115"
@@ -154,9 +154,23 @@ struct SettingsView: View {
     }
 }
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    let model = AppModel()
+    private lazy var model = AppModel()
+    private var control: DispatchSourceRead?
     var item: NSStatusItem!, window: NSWindow?
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if !fixtureMode {
+            do {
+                control = try ControlEndpoint.local().listen { [weak self] command in
+                    guard let self, self.control != nil else { return nil }
+                    return self.model.handle(command)
+                }
+            } catch ControlError.alreadyListening {
+                // A second copy must not reclaim the first one's port on pause.
+                exit(0)
+            } catch {
+                NSLog("DeskHop Clipboard command-line control unavailable.")
+            }
+        }
         NSApp.setActivationPolicy(.accessory)
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = NSImage(systemSymbolName: "keyboard", accessibilityDescription: "DeskHop Clipboard")
@@ -197,6 +211,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { settings(); return true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        control?.cancel()
+        control = nil
         if !model.running || fixtureMode { return .terminateNow }
         model.quit { sender.reply(toApplicationShouldTerminate: true) }; return .terminateLater
     }
@@ -205,7 +221,8 @@ if CommandLine.arguments.contains("--bundle-check") {
     // Offline packaging check: no NSApplication, preferences, serial, login API
     // or pasteboard is instantiated on this path.
     guard Bundle.main.bundleIdentifier == "org.deskhop.clipboard",
-          FileManager.default.isExecutableFile(atPath: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/DeskHopClipboardReader").path) else { exit(1) }
+          FileManager.default.isExecutableFile(atPath: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/DeskHopClipboardReader").path),
+          FileManager.default.isExecutableFile(atPath: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/deskhopctl").path) else { exit(1) }
     print("DeskHop Clipboard bundle check passed"); exit(0)
 }
 let app = NSApplication.shared

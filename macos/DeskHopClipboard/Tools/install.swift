@@ -31,8 +31,10 @@ func checkIdentity(_ app: URL) throws {
 
 func verify(_ app: URL) throws {
     try checkIdentity(app)
-    guard files.isExecutableFile(atPath: app.appendingPathComponent("Contents/Helpers/DeskHopClipboardReader").path) else {
-        throw InstallError("The bundled clipboard reader is missing or not executable.")
+    for name in ["DeskHopClipboardReader", "deskhopctl"] {
+        guard files.isExecutableFile(atPath: app.appendingPathComponent("Contents/Helpers/\(name)").path) else {
+            throw InstallError("Bundled \(name) is missing or not executable.")
+        }
     }
     try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
 }

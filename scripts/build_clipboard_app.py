@@ -40,6 +40,7 @@ def swift(command, scratch, env, *flags):
 def tests(env):
     scratch = ROOT / 'build/clipboard-swift'
     swift('build', scratch, env, '--product', 'DeskHopClipboard')
+    swift('build', scratch, env, '--product', 'deskhopctl')
     swift('run', scratch, env, 'ClipboardCoreTests')
 
 
@@ -69,11 +70,12 @@ def main():
     body = b''.join(elements)
     (BUILD / 'Clipboard.icns').write_bytes(b'icns' + struct.pack('>I', len(body) + 8) + body)
     run(['sips', '-g', 'format', BUILD / 'Clipboard.icns'])
-    binaries, readers = [], []
+    binaries, readers, clients = [], [], []
     for arch in ('arm64', 'x86_64'):
         scratch = BUILD / arch
-        swift('build', scratch, env, '-c', 'release', '--triple', f'{arch}-apple-macosx13.0', '--product', 'DeskHopClipboard')
-        binaries.append(scratch / f'{arch}-apple-macosx/release/DeskHopClipboard')
+        for product, outputs in [('DeskHopClipboard', binaries), ('deskhopctl', clients)]:
+            swift('build', scratch, env, '-c', 'release', '--triple', f'{arch}-apple-macosx13.0', '--product', product)
+            outputs.append(scratch / f'{arch}-apple-macosx/release' / product)
         reader = BUILD / f'reader-{arch}'
         run(['xcrun', 'swiftc', '-O', '-target', f'{arch}-apple-macosx13.0', '-module-cache-path',
              env['CLANG_MODULE_CACHE_PATH'], ROOT / 'scripts/clipboard/native.swift', '-o', reader], env=env)
@@ -92,18 +94,21 @@ def main():
         shutil.copy2(BUILD / 'Clipboard.icns', contents / 'Resources/Clipboard.icns')
         executable = contents / 'MacOS/DeskHopClipboard'
         reader = contents / 'Helpers/DeskHopClipboardReader'
-        run(['lipo', '-create', *binaries, '-output', executable])
-        run(['lipo', '-create', *readers, '-output', reader])
-        executable.chmod(0o755); reader.chmod(0o755)
+        client = contents / 'Helpers/deskhopctl'
+        for output, slices in [(executable, binaries), (reader, readers), (client, clients)]:
+            run(['lipo', '-create', *slices, '-output', output])
+            output.chmod(0o755)
         signing = ['--force', '--options', 'runtime', '--sign', a.identity]
         signing += ['--timestamp=none'] if a.identity == '-' else ['--timestamp']
         run(['codesign', *signing, reader])
+        run(['codesign', *signing, client])
         run(['codesign', *signing, app])
         run(['codesign', '--verify', '--deep', '--strict', '--verbose=2', app])
         run(['plutil', '-lint', contents / 'Info.plist'])
         run([executable, '--bundle-check'])
-        run(['lipo', executable, '-verify_arch', 'arm64', 'x86_64'])
-        run(['lipo', reader, '-verify_arch', 'arm64', 'x86_64'])
+        run([client, '--help'], timeout=5)
+        for output in (executable, reader, client):
+            run(['lipo', output, '-verify_arch', 'arm64', 'x86_64'])
         # This mode only consumes supplied stdin bytes; no AppKit pasteboard call.
         for text, expected, payload in (
             (b'', 1, b''), (b'A\tB\n', 0, b'A\tB\n'),

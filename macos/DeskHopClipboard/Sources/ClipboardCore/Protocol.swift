@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-public enum HelperError: Error, Equatable {
+public enum HelperError: Error, Equatable, Codable {
     case configuration, identity, protocolViolation, io, timeout, cancelled, peerRestarted
     case deviceMissing, boardNotFound, portBusy, portPermission, discoveryUnavailable
     case ambiguousDevice, wrongBoard, incompatibleFirmware, configurationMode, maintenance

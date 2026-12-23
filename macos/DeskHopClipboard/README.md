@@ -18,12 +18,12 @@ make helper-app
 ```
 
 This builds both architectures, runs offline Swift tests, builds the bundled
-Swift clipboard reader, draws the app icon, signs both executables and the app,
-checks the signature/bundle/architectures, tests only the reader's `--fixture`
-mode, and creates:
+Swift clipboard reader and CLI, draws the app icon, signs the executables and app,
+checks the signature and architectures, runs `deskhopctl --help` and the reader's
+`--fixture` tests, and creates:
 
 * `build/clipboard-app/DeskHop Clipboard.app`
-* `build/clipboard-app/DeskHop-Clipboard-0.2.3.zip`, including `INSTALL.txt`
+* `build/clipboard-app/DeskHop-Clipboard-0.2.8.zip`, including `INSTALL.txt`
 
 Use the ZIP or the install target if the project lives in a synced Documents
 folder. File Provider can add Finder metadata to the loose app there and break
@@ -48,8 +48,8 @@ Choose another destination with `make install-helper-app HELPER_INSTALL_DIR=/App
 (the directory must be writable). Python can be selected with `PYTHON=python3`.
 The underlying build command remains `python3 scripts/build_clipboard_app.py`.
 
-Python is a build tool only. The shipped app and reader are Swift executables;
-there is no Python, Zig, shell script, third-party framework or downloaded
+Python is a build tool only. The shipped app, CLI and reader are Swift executables.
+There is no Python, Zig, shell script, third-party framework or downloaded
 package dependency in the app. The build never installs or starts the app,
 opens a serial device, reads a clipboard or registers a login item.
 
@@ -159,6 +159,76 @@ the port but retains the chosen resume preference for the next launch. Uncheck
 Launch at login before removing the app. UserDefaults stores the port, board ID,
 expected version, Universal Control choice and resume preference.
 
+## Command-line control
+
+Use the bundled `deskhopctl` on the Mac running DeskHop Clipboard **0.2.8 or
+later**. Version 0.2.7 has no CLI. Run as the same user who launched the app.
+For a system-wide install, replace `$HOME/Applications` with `/Applications`.
+
+```sh
+ctl="$HOME/Applications/DeskHop Clipboard.app/Contents/Helpers/deskhopctl"
+"$ctl" status
+"$ctl" --help
+```
+
+- `status` prints one state. A verified session is `connected` or
+  `clipboard-only` (serial connected with Universal Control inactive).
+  Other states are `paused`, `stopping`, `connecting`, `waiting` (automatic
+  retries) and `failed`.
+- `"$ctl" pause` stops discovery and waits for the helper to close its serial
+  descriptor. It prints `paused` if this call initiated the pause or
+  `already-paused` if another caller already paused it or was pausing it.
+  **Resume only after `paused`** when borrowing the port. Other programs
+  can still own the port. Serialize diagnostics and check the result of opening it.
+- `"$ctl" resume --timeout 25` uses the same settings and discovery as
+  **Connect / Resume**. Close the diagnostic tool first.
+  It succeeds only with `connected` or `clipboard-only`. If the board is
+  missing or busy, the command reports why and exits 5 while automatic
+  retries continue. Repeated commands leave an existing connection alone.
+
+For scripts, use the result of `pause` directly to avoid a race between
+checking status and pausing. This shell function also attempts to restore
+the helper if the diagnostic command fails or is interrupted.
+
+```sh
+with_deskhop_paused() (
+    action=$("$ctl" pause) || exit $?
+    if [ "$action" = paused ]; then
+        restore_helper() {
+            result=$?
+            trap - EXIT
+            "$ctl" resume >&2 || exit $?
+            exit "$result"
+        }
+        trap restore_helper EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+    fi
+    "$@"
+)
+# Call with_deskhop_paused followed by your foreground diagnostic command and arguments.
+```
+
+All commands accept `--timeout SECONDS` (1–60, default 15). Success writes
+one line to stdout. Errors go to stderr.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Status read successfully, requested state confirmed, or help shown |
+| 2 | Invalid command or arguments |
+| 3 | Running helper unavailable or control connection failed |
+| 4 | Deadline expired |
+| 5 | Connection unavailable or failed |
+| 6 | Conflicting action, such as resume during shutdown of a session |
+
+A lost reply or timeout can leave the action in progress. Check `status`
+before continuing. Pause and Resume persist across launches just like the
+menu actions. If a script is killed after pausing, the helper stays paused
+until resumed. The CLI never launches the app or opens a serial port itself.
+It uses a private Unix socket with same-user checks on both ends. The
+commands exchange only control requests and connection state. They cannot
+request clipboard text, read recordings or change login registration.
+
 ## Universal Control
 
 For a Universal Control Mac on the left, this Mac in the center and a wired
@@ -255,7 +325,10 @@ needed. It exercises production framing, identity parsing, actual POSIX I/O over
 Unix socket pairs, native process bounds with explicit fixtures, session freshness,
 cancellation, Pause/Resume cleanup, USB metadata filtering, wrong/duplicate board
 selection, port migration, contention, configuration mode, bounded retry backoff
-and reset, and fake login services. Real ownership lookups use an owned temporary
+and reset, and fake login services. CLI tests run the debug executable against a private temporary
+Unix socket and hold fake serial reads and handshakes open to check completion.
+The test environment must allow binding local Unix sockets. No test connects
+to an installed app. Real ownership lookups use an owned temporary
 file; transport I/O uses Unix socket pairs. Discovery tests inject metadata and
 never enumerate or open live serial hardware.
 No test opens `/dev/cu.*`, invokes `--read-current` or calls ServiceManagement

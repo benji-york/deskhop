@@ -30,6 +30,24 @@ destination can be selected with HELPER_INSTALL_DIR=/Applications.
    updater. Wait until the status says the port is released. Quit also releases
    the port. Resume after maintenance with the exact new firmware version.
 
+Command-line control in 0.2.8 and later
+
+Run as the same user as the running menu-bar app. For a system-wide install,
+use /Applications instead of $HOME/Applications.
+
+  ctl="$HOME/Applications/DeskHop Clipboard.app/Contents/Helpers/deskhopctl"
+  "$ctl" status
+  "$ctl" pause
+  "$ctl" resume
+  "$ctl" --help
+
+Wait for pause to exit successfully before opening the serial port. Close the
+diagnostic tool before resuming. For a temporary pause, resume only if pause
+printed "paused". Leave "already-paused" alone. Resume confirms a verified
+session ("connected" or "clipboard-only"). The default timeout is 15 seconds.
+After an error, check status. Missing or busy devices can still be retrying.
+The CLI never starts the app. Pause and Resume persist like the menu actions.
+
 The helper automatically rediscovers the saved physical board after USB path
 changes. Only matching normal-mode DeskHop USB metadata is eligible, followed by
 a strict local identity/build query and a fresh clipboard session handshake.

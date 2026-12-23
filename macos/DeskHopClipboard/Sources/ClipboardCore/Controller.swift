@@ -1,6 +1,6 @@
 import Foundation
 
-public enum ConnectionState: Equatable {
+public enum ConnectionState: Equatable, Codable {
     case paused, connecting, connected, clipboardOnly, waiting(HelperError), stopping, failed(HelperError)
     public var label: String {
         switch self {

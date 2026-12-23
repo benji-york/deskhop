@@ -7,6 +7,83 @@ the coupled Sofle/QMK firmware, how to build and deploy both, and the failure
 modes already diagnosed. It is intentionally more specific than the upstream
 README.
 
+## Pause and resume the helper for serial diagnostics
+
+On Mac A, use the installed **DeskHop Clipboard 0.2.8** CLI as Benji.
+Codex can do this in the background without asking Benji to use the menu.
+The helper owns the Pico's serial port exclusively. Keep pauses short
+because clipboard sharing and Universal Control handoff detection stop
+while paused. Reading existing flight recorder files needs no pause.
+
+```sh
+ctl="$HOME/Applications/DeskHop Clipboard.app/Contents/Helpers/deskhopctl"
+"$ctl" status
+```
+
+This `status` reports the helper's connection state. The Pico's own
+`status` and `history 64` commands require a serial session.
+Run `"$ctl" pause` and **check both the exit code and the output**.
+Only exit 0 confirms the helper has released the port. Let the foreground
+diagnostic close its serial descriptor before reconnecting.
+
+| Pause result | After diagnostics, including on failure |
+| --- | --- |
+| `paused` | This call initiated the pause. Run `"$ctl" resume`, then `"$ctl" status`. |
+| `already-paused` | Leave the helper paused. Someone else paused it or was already pausing it. |
+| Nonzero exit | Do not open the port. Check `"$ctl" status` and resolve the error. |
+
+For a single command, define this function in the same shell and run
+`with_deskhop_paused` followed by the diagnostic command and its arguments.
+Use the result of `pause` to decide whether to restore, since the state
+can change after the initial `status` check.
+
+```sh
+with_deskhop_paused() (
+    action=$("$ctl" pause) || exit $?
+    if [ "$action" = paused ]; then
+        restore_helper() {
+            result=$?
+            trap - EXIT
+            "$ctl" resume >&2 || exit $?
+            "$ctl" status >&2 || exit $?
+            exit "$result"
+        }
+        trap restore_helper EXIT
+        trap 'exit 129' HUP
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+    elif [ "$action" != already-paused ]; then
+        exit 1
+    fi
+    "$@"
+)
+```
+
+- Run one diagnostic at a time. Confirm A's current USB port and board ID.
+  Check both the `/dev/cu.*` and `/dev/tty.*` aliases for other owners with
+  `lsof`. A successful pause releases the helper's descriptor but does not
+  reserve the port for you.
+- A successful resume confirms a fresh or existing verified connection.
+  Expect `connected` on A. `clipboard-only` means serial is connected but
+  Universal Control is waiting for a suitable display. `waiting` means
+  automatic retries are active. Report a failed restore.
+- Commands default to 15 seconds. To allow longer for the handshake,
+  use `"$ctl" resume --timeout 25`.
+  A timeout or lost reply can leave a change in progress. Check status
+  before acting again. Pause survives app restarts. The CLI never starts
+  a stopped helper. Exit 3 means the CLI could not reach it. If the Codex
+  sandbox blocks the same-user Unix socket, request permission to run the
+  command outside the sandbox. See [exit codes and states](macos/DeskHopClipboard/README.md#command-line-control).
+- Use the wrapper for diagnostics on unchanged firmware only. After an
+  upgrade, verify both boards and match the helper's firmware setting to
+  the new version before resuming a previously active connection.
+
+**Live check, 2026-12-23.** Clipboard 0.2.8 (build 10) on Mac A with
+v0.143 released both serial aliases. A separate process opened the port
+exclusively and closed it without transferring data. The same helper
+process reacquired the port and stayed `connected`. Universal Control,
+flight recording and resume on launch remained enabled.
+
 ## Right-edge update v0.134 (2026-12-16)
 
 Both Picos upgraded from v0.133 to v0.134 to address the
@@ -56,7 +133,7 @@ feature.
   set to macOS, left, one screen. The new Mac needs no DeskHop software.
 - Pause the helper before maintenance. After both boards verify, enter the
   exact new firmware version, check **Use Universal Control at the left edge**
-  and choose **Connect / Resume**. The option defaults to off. The app retains
+  and resume a previously active helper. The option defaults to off. The app retains
   USB discovery from the December 14 Swift archive. See the
   [helper guide](macos/DeskHopClipboard/README.md#universal-control).
 - Roll to the left edge and keep going without holding a button. The first
@@ -1241,10 +1318,13 @@ backups, stock verified load, unchanged-settings checks, normal reboot, bounded
 peer propagation and fresh both-board verification. Normal mode is now the
 default; `make flash VERIFY_MODE=thorough` also retains the duplicate firmware
 readback and correct/wrong/correct diagnostic sequence. `make verify` is read-only
-in both modes. The new normal-mode path is not yet hardware-tested.
+in both modes and needs the serial port.
 
-The profile in `config/updater.json` pins A/B's physical UIDs and A's current
-callout port. See [the updater guide](docs/updater.md) for tool paths, explicit
+The profile in `config/updater.json` pins A/B's physical UIDs. Its callout
+port can be stale. Check A's current path and pass `PORT=...` if needed.
+Use the [helper CLI procedure](#pause-and-resume-the-helper-for-serial-diagnostics)
+before live serial access. Offline tests and `make flash-plan` need no pause.
+See [the updater guide](docs/updater.md) for tool paths, explicit
 frozen-manifest selection, manual disk-free entry, compatibility limits and
 failure recovery. Do not use mass-storage ROM, `reboot -u`, or automatic retries.
 Normal upgrades require a candidate newer than both boards; an already-current
@@ -2539,6 +2619,7 @@ After QMK flashing, test:
 
 | Symptom | Most likely cause | First response |
 | --- | --- | --- |
+| Serial diagnostics on Mac A report a busy port | DeskHop Clipboard or another terminal owns the port | [Pause via deskhopctl](#pause-and-resume-the-helper-for-serial-diagnostics), check both aliases and restore the previous state when done. |
 | Keyboard always types on A, mouse stays on B, cursor disappears at the edge, only B LED changes | Picos are not sharing correct state: stale/mismatched firmware, failed UART, or incorrect host/input cabling | Confirm the physical topology, power both hosts, reconnect both Picos, then explicitly flash both with the same current UF2 if needed. |
 | Neither LED reacts and a keyboard plugged "in line" with one side only types on that side | The keyboard is bypassing DeskHop's intended input/routing path or one/both Picos are not running | Use the single keyboard-marked USB-A input and both host-facing Pico USB ports; check both boards power and blink on peripheral enumeration. |
 | Trackball is dead immediately after a one-sided flash | Peer did not complete propagation or cannot parse the new UART messages | Keep both powered for at least 30 seconds; then explicitly flash B if still stale. Avoid interrupting a current partial repair. |
@@ -2644,6 +2725,8 @@ Retro Mechanical Keyboard remain a candidate for that future fix.
 
 ## Maintenance rules
 
+- For serial diagnostics on Mac A, [use deskhopctl to pause and restore the helper](#pause-and-resume-the-helper-for-serial-diagnostics).
+  Leave a previously paused helper paused.
 - Keep the DeskHop hotkey table, QMK `process_record_user()` cases, Layer 3
   layout, and both repositories' documentation synchronized.
 - Bump the DeskHop firmware version for every deployable behavior change, or the
