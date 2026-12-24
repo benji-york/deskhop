@@ -2352,6 +2352,11 @@ per-output activation delay, no per-output maximum, `Only If Inactive=0`, and a
 and does override these defaults. “Auto-start” means Jitter is selected when the
 firmware boots; motion still waits for the configured per-output idle delay.
 
+As of v0.144, holding any mouse button on the trackball or Sofle pauses Jitter
+and Pong on the focused Mac, so a stationary drag stays held. Releasing the last
+button starts the usual idle delay. The other Mac remains eligible for
+keep-awake throughout the drag.
+
 Real keyboard, mouse, consumer-control, and system-control traffic counts as
 activity. Synthetic Pong/Jitter movement does not. Each Pico broadcasts the age
 of real activity it physically observed once per second, without re-broadcasting

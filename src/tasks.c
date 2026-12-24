@@ -252,7 +252,9 @@ void screensaver_task(device_t *state) {
         firmware_update_unlock();
         return;
     }
-    if (mode == DISABLED)
+    /* Both movement generators report all buttons up. Don't release a
+       stationary drag on the focused host; the other host can still move. */
+    if (mode == DISABLED || (CURRENT_BOARD_IS_ACTIVE_OUTPUT && combined_mouse_buttons(state)))
         return;
 
     /* We're active! Now check if it's time to move the cursor yet. */

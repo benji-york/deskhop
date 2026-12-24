@@ -583,10 +583,10 @@ def scenario_zoom_and_gaming_are_independent(s):
     s.expect_report(0, REL_MOUSE_ID, host_mouse(x=2, relative=True))
 
 
-def configure_keepawake(s, *, inactive_only=False, timeout=30):
+def configure_keepawake(s, *, inactive_only=False, timeout=30, idle_us=2000000):
     for node in (0, 1):
         s.do(node, 'set', 'ss_mode', node, 2)
-        s.do(node, 'set', 'ss_idle', node, 2000000)
+        s.do(node, 'set', 'ss_idle', node, idle_us)
         s.do(node, 'set', 'ss_max', node, 0)
         s.do(node, 'set', 'ss_inactive', node, int(inactive_only))
         s.do(node, 'set', 'ss_timeout', 0, timeout)
@@ -756,6 +756,93 @@ def scenario_keepawake_inactive_only(s):
     at(s, 90000000)
     saver_pulse(s, 0, y=2)
     saver_pulse(s, 1)
+
+
+def stationary_drag(s, focused, *, zoom):
+    """Neither a local nor a forwarded hold may be released by idle motion."""
+    attach(s)
+    configure_keepawake(s, timeout=1800, idle_us=10000000)
+    if focused:
+        key(s, 0, F24)
+        key(s)
+    pump(s)
+    if zoom:
+        key(s, COMMAND)
+        pump(s)
+        pointer(s, wheel=2)
+        pump(s)
+    else:
+        key(s, CTRL_SHIFT, G)
+    key(s)
+    pump(s)
+    s.expect(focused, 'output', focused)
+    s.expect(focused, 'zoom', int(zoom), focused)
+    s.expect(focused, 'gaming', int(not zoom))
+
+    # Trackball left button on B, then Sofle right button on A.
+    for source, button, resumed_y in ((1, 1, -2), (0, 2, 2)):
+        pointer(s, node=source, buttons=button)
+        pump(s)
+        s.expect_report(focused, REL_MOUSE_ID, host_mouse(buttons=button, relative=True))
+        counts = {rid: len(s.reports(focused, rid)) for rid in (REL_MOUSE_ID, ABS_MOUSE_ID)}
+        for y in (-2, 2):
+            s.advance(11000000)
+            heartbeat(s)
+            s.do(focused, 'task', SAVER_TASK)
+            pump(s)
+            for rid, count in counts.items():
+                s.check('usb_count', focused, rid, count)
+            saver_pulse(s, 1 - focused, y=y)
+
+        pointer(s, node=source, buttons=button, x=3)
+        pump(s)
+        s.expect_report(focused, REL_MOUSE_ID, host_mouse(buttons=button, x=3, relative=True))
+        s.advance(2000000)  # Distinguish the release timer from the last movement.
+        pointer(s, node=source)
+        pump(s)
+        s.expect_report(focused, REL_MOUSE_ID, host_mouse(relative=True))
+        s.advance(9000000)
+        saver_pulse(s, focused)  # The real release restarted the idle delay.
+        s.advance(1000000)
+        saver_pulse(s, focused, y=resumed_y)
+
+
+def scenario_stationary_drag_gaming_a(s):
+    stationary_drag(s, 0, zoom=False)
+
+
+def scenario_stationary_drag_gaming_b(s):
+    stationary_drag(s, 1, zoom=False)
+
+
+def scenario_stationary_drag_zoom_a(s):
+    stationary_drag(s, 0, zoom=True)
+
+
+def scenario_stationary_drag_zoom_b(s):
+    stationary_drag(s, 1, zoom=True)
+
+
+def scenario_stationary_drag_pong(s):
+    attach(s)
+    configure_keepawake(s)
+    key(s, CTRL_SHIFT, 0x16)  # S selects Pong on A.
+    key(s)
+    pump(s)
+    pointer(s, node=0, buttons=2)
+    pointer(s, node=1, buttons=1)
+    pump(s)
+    for buttons, release_source in ((3, 0), (1, 1)):
+        s.expect_report(0, ABS_MOUSE_ID, host_mouse(buttons=buttons, x=16000, y=16000))
+        s.advance(3000000)
+        saver_pulse(s, 0)
+        pointer(s, node=release_source)
+        pump(s)
+    s.expect_report(0, ABS_MOUSE_ID, host_mouse(x=16000, y=16000))
+    s.advance(3000000)
+    s.do(0, 'task', SAVER_TASK)
+    pump(s)
+    s.expect_report(0, ABS_MOUSE_ID, host_mouse(x=20, y=25))
 
 
 HOUR_US = 3600 * 1000000
