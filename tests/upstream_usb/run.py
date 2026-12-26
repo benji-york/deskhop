@@ -44,6 +44,8 @@ def generated_headers(directory):
     definitions = [extract(PIO / "pio_usb_host.c", "enum {\n  TRANSACTION_MAX_RETRY", ";")]
     definitions += [extract(PIO / "pio_usb_ll.h", "static inline __force_inline uint16_t\npio_usb_ll_get_transaction_len")]
     definitions += [extract(PIO / "pio_usb.c", marker) for marker in [
+        "void __no_inline_not_in_flash_func(pio_usb_bus_send_handshake)",
+        "int __no_inline_not_in_flash_func(pio_usb_bus_receive_packet_and_handshake)",
         "static inline __force_inline void prepare_tx_data",
         "bool __no_inline_not_in_flash_func(pio_usb_ll_transfer_start)",
         "bool __no_inline_not_in_flash_func(pio_usb_ll_transfer_continue)",
@@ -90,7 +92,8 @@ def build(directory):
     subprocess.run([*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-O2", "-g",
                     "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
                     "-fno-sanitize-recover=all", f"-I{PIO}", f"-I{directory}",
-                    str(HERE / "test_upstream_usb.c"), "-o", str(binary)], check=True)
+                    f"-I{HERE}", str(HERE / "test_upstream_usb.c"), str(PIO / "usb_crc.c"),
+                    "-o", str(binary)], check=True)
     return binary
 
 

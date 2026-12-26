@@ -170,6 +170,27 @@ int __no_inline_not_in_flash_func(pio_usb_bus_receive_packet_and_handshake)(
   // timing critical start
   if (t > 0) {
     if (handshake == USB_PID_ACK) {
+      // The payload CRC does not protect the PID. Never ACK a damaged
+      // header: the sender would advance its toggle and lose the report.
+      // Accept both data toggles; the host ACKs duplicates without delivery.
+      const uint8_t pid = pp->usb_rx_buffer[1];
+      if (pp->usb_rx_buffer[0] != USB_SYNC ||
+          (pid != USB_PID_DATA0 && pid != USB_PID_DATA1)) {
+        // Drain to EOP. Only a bare handshake may signal NAK or STALL.
+        bool header_only = true;
+        while ((pp->pio_usb_rx->irq & IRQ_RX_COMP_MASK) == 0) {
+          if (pio_sm_get_rx_fifo_level(pp->pio_usb_rx, pp->sm_rx)) {
+            (void)pio_sm_get(pp->pio_usb_rx, pp->sm_rx);
+            header_only = false;
+          }
+        }
+        if (!header_only || pp->usb_rx_buffer[0] != USB_SYNC ||
+            pio_sm_get_rx_fifo_level(pp->pio_usb_rx, pp->sm_rx)) {
+          pp->usb_rx_buffer[1] = 0;
+        }
+        return -1;
+      }
+
       while ((pp->pio_usb_rx->irq & IRQ_RX_COMP_MASK) == 0) {
         if (pio_sm_get_rx_fifo_level(pp->pio_usb_rx, pp->sm_rx)) {
           uint8_t data = pio_sm_get(pp->pio_usb_rx, pp->sm_rx) >> 24;

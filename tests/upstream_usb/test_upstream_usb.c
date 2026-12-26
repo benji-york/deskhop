@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "usb_definitions.h"
+#include "usb_crc.h"
 
 #define __no_inline_not_in_flash_func(name) name
 #define __tusb_irq_path_func(name) name
@@ -36,14 +37,42 @@ static unsigned sent_tokens, sent_packets, rx_stops;
 static uint8_t last_token, last_packet[68];
 static uint16_t last_packet_len;
 
-/* Physical PIO, CRC calculation, and wire timing are outside this test seam. */
-static uint16_t calc_usb_crc16(const uint8_t *data, uint16_t len) {
-    (void)data;
-    (void)len;
-    return 0x1234;
+/* Script the decoded FIFO bytes, not the decision to ACK an IN response.
+ * A negative length means a handshake (or no response if PID is zero). */
+static uint8_t fifo[sizeof(payload) + 4];
+static unsigned fifo_pos, fifo_len;
+static bool bad_crc;
+static void pio_usb_bus_start_receive(pio_port_t *pp) {
+    if (last_token != USB_PID_IN) return;
+    fifo_pos = fifo_len = 0;
+    if (response_len < 0 && !response_pid) return;
+    pp->pio_usb_rx->irq = 0;
+    fifo[fifo_len++] = response_sync;
+    fifo[fifo_len++] = response_pid;
+    if (response_len >= 0) {
+        assert((unsigned)response_len <= sizeof(payload));
+        memcpy(fifo + fifo_len, payload, response_len);
+        fifo_len += response_len;
+        uint16_t crc = calc_usb_crc16(payload, response_len) ^ bad_crc;
+        fifo[fifo_len++] = (uint8_t)crc;
+        fifo[fifo_len++] = crc >> 8;
+    }
+}
+static unsigned pio_sm_get_rx_fifo_level(fake_pio_t *pio, unsigned sm) {
+    assert(pio == &rx && sm == port.sm_rx);
+    return fifo_len - fifo_pos;
+}
+static uint32_t pio_sm_get(fake_pio_t *pio, unsigned sm) {
+    assert(pio_sm_get_rx_fifo_level(pio, sm));
+    uint32_t byte = fifo[fifo_pos++];
+    if (fifo_pos == fifo_len) pio->irq = IRQ_RX_COMP_MASK;
+    return byte << 24;
+}
+static void pio_sm_clear_fifos(fake_pio_t *pio, unsigned sm) {
+    assert(pio == &rx && sm == port.sm_rx);
+    fifo_pos = fifo_len;
 }
 static void pio_usb_bus_prepare_receive(pio_port_t *pp) { (void)pp; }
-static void pio_usb_bus_start_receive(pio_port_t *pp) { (void)pp; }
 static void pio_usb_bus_send_token(pio_port_t *pp, uint8_t token, uint8_t addr, uint8_t ep) {
     (void)pp;
     (void)addr;
@@ -55,14 +84,7 @@ static void pio_usb_bus_wait_handshake(pio_port_t *pp) {
     pp->usb_rx_buffer[0] = response_sync;
     pp->usb_rx_buffer[1] = response_pid;
 }
-static int pio_usb_bus_receive_packet_and_handshake(pio_port_t *pp, uint8_t handshake) {
-    assert(handshake == USB_PID_ACK);
-    pio_usb_bus_wait_handshake(pp);
-    if (response_len > 0)
-        memcpy(pp->usb_rx_buffer + 2, payload, (size_t)response_len);
-    return response_len;
-}
-static void pio_usb_bus_usb_transfer(pio_port_t *pp, uint8_t *data, uint16_t len) {
+static void pio_usb_bus_usb_transfer(const pio_port_t *pp, uint8_t *data, uint16_t len) {
     (void)pp;
     assert(len <= sizeof(last_packet));
     sent_packets++;
@@ -88,6 +110,7 @@ static endpoint_t *begin(bool out, bool setup, uint8_t *buffer, uint16_t length)
     response_sync = USB_SYNC;
     response_pid = 0;
     response_len = -1;
+    bad_crc = false;
     sent_tokens = sent_packets = rx_stops = 0;
     for (unsigned i = 0; i < sizeof(payload); i++)
         payload[i] = (uint8_t)(i * 3 + 1);
@@ -105,6 +128,66 @@ static endpoint_t *begin(bool out, bool setup, uint8_t *buffer, uint16_t length)
 }
 
 typedef int (*transaction_fn)(pio_port_t *, endpoint_t *);
+
+static void expect_in_ack(endpoint_t *ep) {
+    unsigned before = sent_packets;
+    assert(usb_in_transaction(&port, ep) == 0);
+    assert(sent_packets == before + 1 && last_packet_len == 2);
+    assert(last_packet[0] == USB_SYNC && last_packet[1] == USB_PID_ACK);
+}
+
+static void check_release_retry(unsigned phase, uint8_t sync, uint8_t release_pid, bool corrupt_crc) {
+    const uint8_t pid[] = {USB_PID_DATA0, USB_PID_DATA1};
+    uint8_t buffer[8];
+    endpoint_t *ep = begin(false, false, buffer, sizeof(buffer));
+    ep->data_id = phase;
+    response_len = sizeof(buffer);
+    response_pid = pid[phase];
+    memset(payload, 0, response_len);
+    payload[2] = 4; // A down
+    expect_in_ack(ep);
+    assert(!ep->has_transfer && buffer[2] == 4);
+
+    /* The CRC covers only the body. A damaged header can leave it intact. */
+    assert(pio_usb_ll_transfer_start(ep, buffer, sizeof(buffer)));
+    payload[2] = 0;
+    response_sync = sync;
+    response_pid = release_pid;
+    bad_crc = corrupt_crc;
+    int result = usb_in_transaction(&port, ep);
+    assert(sent_packets == 1); // only the original key-down was ACKed
+    assert(result == -1 && ep->failed_count == 1);
+    assert(ep->has_transfer && !ep->actual_len && ep->data_id == !phase);
+    assert(!pio_usb_root_port[0].ep_stalled && buffer[2] == 4);
+
+    /* The keyboard retries the release on the same toggle. */
+    bad_crc = false;
+    response_sync = USB_SYNC;
+    response_pid = pid[!phase];
+    expect_in_ack(ep);
+    assert(!ep->has_transfer && !ep->failed_count && ep->data_id == phase);
+    assert(memcmp(buffer, payload, sizeof(buffer)) == 0);
+    assert(pio_usb_ll_transfer_start(ep, buffer, sizeof(buffer)));
+    expect_in_ack(ep); // valid duplicate: ACK but don't deliver twice
+    assert(ep->has_transfer && !ep->actual_len && ep->data_id == phase);
+    payload[2] = 17; // next letter must not be swallowed
+    response_pid = pid[phase];
+    expect_in_ack(ep);
+    assert(!ep->has_transfer && buffer[2] == 17);
+}
+
+static void test_keyboard_release_retry(void) {
+    for (unsigned phase = 0; phase < 2; phase++) {
+        /* Includes all single-bit PID faults and NAK/STALL with a body. */
+        for (unsigned pid = 0; pid <= UINT8_MAX; pid++) {
+            if (pid != USB_PID_DATA0 && pid != USB_PID_DATA1)
+                check_release_retry(phase, USB_SYNC, pid, false);
+        }
+        uint8_t valid = phase ? USB_PID_DATA0 : USB_PID_DATA1;
+        check_release_retry(phase, USB_SYNC ^ 1, valid, false);
+        check_release_retry(phase, USB_SYNC, valid, true);
+    }
+}
 
 static void test_retry_exhaustion(void) {
     transaction_fn functions[] = {usb_in_transaction, usb_out_transaction, usb_setup_transaction};
@@ -150,6 +233,7 @@ static void test_sound_response_resets_run(void) {
         assert(functions[kind](&port, ep) == -1);
         response_pid = USB_PID_NAK;
         assert(functions[kind](&port, ep) == 0);
+        if (kind == 0) assert(!sent_packets); // two-byte NAK: no ACK
         assert(ep->has_transfer && ep->failed_count == 0 && ep->actual_len == 0);
         response_pid = 0;
         assert(functions[kind](&port, ep) == -1);
@@ -200,6 +284,7 @@ static void test_setup_recovery_and_stall(void) {
         ep->failed_count = 1;
         response_pid = USB_PID_STALL;
         assert(functions[kind](&port, ep) == 0);
+        if (kind == 0) assert(!sent_packets); // two-byte STALL: no ACK
         assert(!ep->has_transfer && ep->failed_count == 0 && ep->actual_len == 0);
         assert(pio_usb_root_port[0].ep_stalled == 1 && pio_usb_root_port[0].ep_error == 0);
     }
@@ -318,6 +403,7 @@ static void test_endpoint_buffers(void) {
 }
 
 int main(void) {
+    test_keyboard_release_retry();
     test_retry_exhaustion();
     test_sound_response_resets_run();
     test_setup_recovery_and_stall();
@@ -325,6 +411,6 @@ int main(void) {
     test_copy_alignment();
     test_endpoint_buffers();
     test_reset_erases_abandoned_rx();
-    puts("upstream USB: transaction retry, reset, isolation, STALL/NAK, SETUP, and DPRAM tests passed");
+    puts("upstream USB: keyboard release ACK/retry, reset, isolation, STALL/NAK, SETUP, and DPRAM tests passed");
     return 0;
 }

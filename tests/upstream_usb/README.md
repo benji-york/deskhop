@@ -6,7 +6,7 @@ rejected. No device, serial port, or libusb connection is opened.
 
 ## Provenance
 
-The integration preserves the vendor changes verbatim from DeskHop upstream:
+The integration builds on these vendor changes from DeskHop upstream:
 
 - [801d388 / #369](https://github.com/hrvach/deskhop/commit/801d388b7bca0157d4c5e4610e2d9ca9e069c8ed):
   use volatile byte accesses for both directions of USB DPRAM buffer copies.
@@ -22,6 +22,9 @@ This is three attempts total, **not** three additional attempts after the first.
 NAK and duplicate IN data-toggle responses are not transaction failures; STALL
 still ends the transfer immediately.
 
+The local IN receive fix additionally checks SYNC and the data PID before
+ACK. A valid payload CRC alone cannot detect damage to those header bytes.
+
 ## Execution seam and coverage
 
 The Python runner extracts named C definitions **verbatim from the current
@@ -31,12 +34,20 @@ files are never rewritten. The test uses the real `endpoint_t` header and real
 `hw_endpoint_t` definition, along with the actual:
 
 - transfer start, continue, completion, transaction-length and TX preparation;
-- IN, OUT, and SETUP transaction functions;
+- IN, OUT, and SETUP transaction functions, IN receive and ACK generation,
+  and the vendor CRC16 code;
 - DPRAM byte-copy, prepare-buffer and synchronize-buffer functions.
 
-Scripted responses replace the physical bus receive/transmit functions and PIO
-registers. CRC calculation is a deterministic stub, not a CRC implementation
-test. Assertions cover failure thresholds, timeout distinction, resetting a
+IN tests supply decoded FIFO bytes and end-of-packet interrupts, capturing
+outgoing handshakes. For both data toggles, a simulated keyboard releases A
+with each of the 254 non-DATA0/1 PID values (including every single-bit
+corruption and NAK/STALL with a body), invalid SYNC, or an incorrect CRC.
+Each must go unacknowledged, leave the transfer pending, and allow a valid
+retry on the same toggle. A duplicate must get an ACK without redelivery,
+and the next letter must arrive normally.
+
+OUT and SETUP replies and the PIO registers are scripted. Assertions cover
+failure thresholds, timeout distinction, resetting a
 failure streak, short packets, successful multiple-packet transfers, duplicate
 IN data, NAK, STALL, exact SETUP retry payload/toggle, per-endpoint isolation,
 preserving a busy transfer, and restarting a completed transfer.
