@@ -2219,7 +2219,7 @@ VID/PID (`2e8a:107c`).
 
 ## Pointer correctness and the keyboard right-click fix
 
-There are three related but distinct protections.
+There are four related but distinct protections.
 
 ### Composite-device zero-motion filtering
 
@@ -2256,6 +2256,22 @@ the first suspicion should be that the two Picos are running different firmware;
 
 `Force Mouse Boot Mode` only simplifies parsing a physical mouse descriptor. It
 does not fix stale coordinates on a QMK-generated button event.
+
+### Lost mouse-button releases (v0.147)
+
+The v0.145 test build was never deployed. Use v0.147 or later for this fix
+alongside the v0.146 USB input header checks.
+
+If a button-up message is lost between the Picos, the next successful one-second
+button sync can release the stuck button on the original Mac. This works even
+if gaming mode or zoom assist has changed since the press. A button still held
+on the other device stays down. A missed press is never replayed by the sync.
+
+Repairs follow any queued presses, use the last absolute position or zero
+relative movement, and never repeat scrolling. A repair alone does not wake a
+sleeping host. Reconnecting USB discards the previous host's queued input.
+Recovery needs a working link and a USB host that accepts reports; a full click
+lost between two syncs cannot be reconstructed.
 
 ## Mouse modes and macOS zoom assist
 

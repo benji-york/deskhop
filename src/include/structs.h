@@ -47,6 +47,16 @@ typedef struct TU_ATTR_PACKED {
     uint8_t mode;
 } mouse_report_t;
 
+/* What the host will see when the mouse queue drains. Reports stay queued
+ * until USB accepts them; a bus reset discards both queue and history. */
+typedef struct {
+    uint32_t generation;    // Identify a remount during a blocking focus change.
+    int16_t absolute_x, absolute_y;
+    uint16_t wake_through;  // Number of queued entries through the last non-repair.
+    uint8_t buttons[2];     // ABSOLUTE and RELATIVE have independent button latches.
+    uint8_t pending_up;     // Release bits that did not fit at the FIFO tail.
+} mouse_output_t;
+
 typedef struct TU_ATTR_PACKED {
     uint8_t buttons;
     int8_t wheel;
@@ -171,6 +181,7 @@ typedef struct {
     uint32_t kbd_host_generation;
     uint32_t kbd_remote_generation;
     queue_t mouse_queue;   // Queue that stores mouse reports
+    mouse_output_t mouse_output;
     queue_t uart_tx_queue; // Queue that stores outgoing packets
 
     hid_interface_t iface[MAX_DEVICES][MAX_INTERFACES]; // Store info about HID interfaces

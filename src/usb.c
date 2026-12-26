@@ -129,6 +129,7 @@ void tud_hid_set_report_cb(uint8_t instance,
 
 /* Invoked when device is mounted */
 void tud_mount_cb(void) {
+    mouse_host_reset(&global_state);
     clipboard_usb_session_reset(&global_state);
     keyboard_host_reset(&global_state);
     global_state.tud_connected = true;
@@ -143,6 +144,7 @@ void tud_mount_cb(void) {
 /* Invoked when device is unmounted */
 void tud_umount_cb(void) {
     global_state.tud_connected = false;
+    mouse_host_reset(&global_state);
     config_confirm_usb_disconnect();
     clipboard_usb_session_reset(&global_state);
     keyboard_host_reset(&global_state);

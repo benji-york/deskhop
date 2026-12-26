@@ -66,6 +66,7 @@ keyboard_t *get_keyboard(hid_interface_t *, uint8_t);
 keyboard_t *get_or_add_keyboard(hid_interface_t *, uint8_t);
 void process_mouse_report(uint8_t *, int, uint8_t, hid_interface_t *);
 void mouse_interface_removed(hid_interface_t *, device_t *);
+void mouse_host_reset(device_t *);
 void process_keyboard_report(uint8_t *, int, uint8_t, hid_interface_t *);
 void process_consumer_report(uint8_t *, int, uint8_t, hid_interface_t *);
 void process_system_report(uint8_t *, int, uint8_t, hid_interface_t *);

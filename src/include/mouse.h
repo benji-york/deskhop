@@ -25,13 +25,14 @@ void      parse_report_descriptor(hid_interface_t *, uint8_t const *, int);
  *==============================================================================*/
 void process_mouse_report(uint8_t *, int, uint8_t, hid_interface_t *);
 void queue_mouse_report(mouse_report_t *, device_t *);
+void mouse_host_reset(device_t *);
+void reconcile_mouse_releases(device_t *);
 bool tud_mouse_report(uint8_t mode, uint8_t buttons, int16_t x, int16_t y, int8_t wheel, int8_t pan);
 void output_mouse_report(mouse_report_t *, device_t *);
 void sync_pointer_position(device_t *);
 void sync_mouse_buttons(device_t *);
 void mouse_interface_removed(hid_interface_t *, device_t *);
 uint8_t combined_mouse_buttons(const device_t *);
-bool queue_mouse_report_critical(mouse_report_t *, device_t *);
 void release_mouse_host_buttons(device_t *);
 void handle_mouse_delta_msg(uart_packet_t *, device_t *);
 bool pointer_return_input(device_t *, int32_t dx, uint8_t previous_buttons);

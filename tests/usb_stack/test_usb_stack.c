@@ -3042,8 +3042,9 @@ int main(void) {
     return 0;
 }
 
-/* Queue invalidation is covered by the paired production keyboard layer. */
+/* Queue invalidation is covered by the paired production input tests. */
 void keyboard_host_reset(device_t *state) { (void)state; }
+void mouse_host_reset(device_t *state) { (void)state; }
 void clipboard_physical_disconnect(hid_interface_t *iface, device_t *state) {
     (void)iface; (void)state;
 }

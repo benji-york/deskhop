@@ -260,33 +260,88 @@ void mouse_interface_removed(hid_interface_t *iface, device_t *state) {
     if (before == state->local_mouse_buttons)
         return;
     publish_mouse_buttons(state, true);
-    if (CURRENT_BOARD_IS_ACTIVE_OUTPUT) {
+    if (CURRENT_BOARD_IS_ACTIVE_OUTPUT)
         pointer_return_input(state, 0, before);
-        bool relative = mouse_uses_relative_mode(state);
-        mouse_report_t report = {.buttons = combined_mouse_buttons(state),
-            .x = relative ? 0 : state->pointer_x, .y = relative ? 0 : state->pointer_y,
-            .mode = relative ? RELATIVE : ABSOLUTE};
-        queue_mouse_report_critical(&report, state);
-    }
+    reconcile_mouse_releases(state);
 }
 
-bool queue_mouse_report_critical(mouse_report_t *report, device_t *state) {
+/* Serialize producers, reset and pending-tail admission, never USB or waits.
+ * Account for presses still waiting behind a busy endpoint: any repair must
+ * follow those presses and precede a subsequent re-press. */
+static bool append_mouse_locked(device_t *state, const mouse_report_t *report, bool repair) {
+    if (!queue_try_add(&state->mouse_queue, report))
+        return false;
+    mouse_output_t *out = &state->mouse_output;
+    if (!repair)
+        out->wake_through = queue_get_level(&state->mouse_queue);
+    bool relative = report->mode == RELATIVE;
+    out->buttons[relative ? RELATIVE : ABSOLUTE] = report->buttons;
+    if (!relative) {
+        out->absolute_x = report->x;
+        out->absolute_y = report->y;
+    }
+    return true;
+}
+
+static bool flush_mouse_releases_locked(device_t *state) {
+    mouse_output_t *out = &state->mouse_output;
+    if (!out->pending_up)
+        return true;
+    for (uint8_t mode = ABSOLUTE; mode <= RELATIVE; mode++) {
+        if (!(out->buttons[mode] & out->pending_up))
+            continue;
+        /* Clear only bits already held on this interface. Never replay a
+           delta, a scroll, or an absolute position from the other Pico. */
+        mouse_report_t release = {
+            .buttons = out->buttons[mode] & ~out->pending_up,
+            .x = mode == ABSOLUTE ? out->absolute_x : 0,
+            .y = mode == ABSOLUTE ? out->absolute_y : 0,
+            .mode = mode,
+        };
+        if (!append_mouse_locked(state, &release, true))
+            return false;
+    }
+    out->pending_up = 0;
+    return true;
+}
+
+static void reconcile_mouse_locked(device_t *state) {
+    mouse_output_t *out = &state->mouse_output;
+    uint8_t held = CURRENT_BOARD_IS_ACTIVE_OUTPUT ? combined_mouse_buttons(state) : 0;
+    out->pending_up |= (out->buttons[ABSOLUTE] | out->buttons[RELATIVE]) & ~held;
+    flush_mouse_releases_locked(state);
+}
+
+void reconcile_mouse_releases(device_t *state) {
+    firmware_update_lock();
+    if (state->tud_connected)
+        reconcile_mouse_locked(state);
+    firmware_update_unlock();
+}
+
+static bool queue_focus_release(device_t *state, const mouse_report_t *report, uint32_t generation) {
     uint64_t started = time_us_64();
-    while (state->tud_connected) {
-        if (queue_try_add(&state->mouse_queue, report))
+    for (;;) {
+        firmware_update_lock();
+        if (!state->tud_connected || generation != state->mouse_output.generation) {
+            firmware_update_unlock();
+            return false;
+        }
+        if (flush_mouse_releases_locked(state) && append_mouse_locked(state, report, false)) {
+            firmware_update_unlock();
             return true;
+        }
         if (time_us_64() - started >= MOUSE_CRITICAL_QUEUE_TIMEOUT_US) {
             /* Do not race a serial maintenance transaction's bounded drain.
              * Ordinary queue-timeout behavior is unchanged outside it. */
-            firmware_update_lock();
             if (!state->maintenance_reserved)
                 state->reboot_requested = true;
             firmware_update_unlock();
             return false;
         }
+        firmware_update_unlock();
         tight_loop_contents();
     }
-    return false;
 }
 
 /* A focus change ends a drag on both HID interfaces of the old host. Physical
@@ -296,8 +351,11 @@ void release_mouse_host_buttons(device_t *state) {
         return;
     mouse_report_t absolute = {.x = state->pointer_x, .y = state->pointer_y, .mode = ABSOLUTE};
     mouse_report_t relative = {.mode = RELATIVE};
-    if (queue_mouse_report_critical(&absolute, state))
-        queue_mouse_report_critical(&relative, state);
+    firmware_update_lock();
+    uint32_t generation = state->mouse_output.generation;
+    firmware_update_unlock();
+    if (queue_focus_release(state, &absolute, generation))
+        queue_focus_release(state, &relative, generation);
 }
 
 /* Physical reports carry only this Pico's source state across UART. Synthetic
@@ -801,9 +859,16 @@ void process_mouse_queue_task(device_t *state) {
     if (!queue_try_peek(&state->mouse_queue, &report))
         return;
 
-    /* If we are suspended, let's wake the host up */
-    if (tud_suspended())
-        tud_remote_wakeup();
+    /* A repair alone must not wake a sleeping host. A real report waiting
+       behind it still can, without reordering the two. */
+    if (tud_suspended()) {
+        firmware_update_lock();
+        bool wake = state->mouse_output.wake_through != 0;
+        firmware_update_unlock();
+        if (wake)
+            tud_remote_wakeup();
+        return;
+    }
 
     /* Absolute and relative reports use separate HID interfaces. Check the
        interface this queued report will actually use. */
@@ -816,14 +881,31 @@ void process_mouse_queue_task(device_t *state) {
         = tud_mouse_report(report.mode, report.buttons, report.x, report.y, report.wheel, report.pan);
 
     /* ... then we can remove it from the queue */
-    if (succeeded)
-        queue_try_remove(&state->mouse_queue, &report);
+    if (succeeded) {
+        firmware_update_lock();
+        if (queue_try_remove(&state->mouse_queue, &report) && state->mouse_output.wake_through)
+            state->mouse_output.wake_through--;
+        flush_mouse_releases_locked(state);
+        firmware_update_unlock();
+    }
 }
 
 void queue_mouse_report(mouse_report_t *report, device_t *state) {
-    /* It wouldn't be fun to queue up a bunch of messages and then dump them all on host */
-    if (!state->tud_connected)
-        return;
+    firmware_update_lock();
+    if (state->tud_connected) {
+        /* Motion can be dropped on overflow. Preserve any release even if
+           its physical report was dropped or used the other HID interface. */
+        if (flush_mouse_releases_locked(state))
+            append_mouse_locked(state, report, false);
+        reconcile_mouse_locked(state);
+    }
+    firmware_update_unlock();
+}
 
-    queue_try_add(&state->mouse_queue, report);
+void mouse_host_reset(device_t *state) {
+    firmware_update_lock();
+    mouse_report_t discarded;
+    while (queue_try_remove(&state->mouse_queue, &discarded)) {}
+    state->mouse_output = (mouse_output_t){.generation = state->mouse_output.generation + 1};
+    firmware_update_unlock();
 }

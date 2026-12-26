@@ -51,6 +51,12 @@ static void report_case(bool boot_mode,unsigned id) {
     free(raw);
 }
 static void wide_motion(void) {
+    /* report_case left absolute button 2 held. Drain those earlier downs
+       and check the release separately from the first relative movement. */
+    mouse_report_t report;
+    int16_t last_x=global_state.pointer_x, last_y=global_state.pointer_y;
+    while(queue_try_remove(&global_state.mouse_queue,&report))
+        assert(report.mode==ABSOLUTE && report.buttons==2);
     const unsigned widths[]={16,24,32};
     for(unsigned j=0;j<3;j++) {
         unsigned bits=widths[j], bytes=bits/8;
@@ -72,9 +78,14 @@ static void wide_motion(void) {
         process_mouse_report(raw,1+2*bytes,0,&iface);
         assert(global_state.pointer_x==MAX_SCREEN_COORD);
         assert(global_state.pointer_y==MAX_SCREEN_COORD);
-        mouse_report_t report;
-        while(queue_try_remove(&global_state.mouse_queue,&report)) { }
+        assert(queue_try_remove(&global_state.mouse_queue,&report));
         assert(report.mode==RELATIVE && report.x==INT16_MAX && report.y==INT16_MIN);
+        if (j==0) {
+            assert(queue_try_remove(&global_state.mouse_queue,&report));
+            assert(report.mode==ABSOLUTE && !report.buttons && !report.wheel && !report.pan);
+            assert(report.x==last_x && report.y==last_y);
+        }
+        assert(queue_is_empty(&global_state.mouse_queue));
         /* Direct helper extremes must also remain defined. */
         assert(calculate_mouse_acceleration_factor(INT32_MIN,INT32_MAX)==4.0f);
         assert(move_and_keep_on_screen(32767,INT32_MAX)==32767);

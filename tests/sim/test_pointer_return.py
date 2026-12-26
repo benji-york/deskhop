@@ -236,6 +236,25 @@ def uc_buttons(s):
     event(s, B, x=1, absolute=(11001, 12345))
 
 
+def uc_lost_release(s):
+    helper = setup(s)
+    helper.ownership(True)
+    helper.query()
+    event(s, B, buttons=2)
+    helper.query(KEEP_AWAKE | STATUS_ONLY)
+    s.do(B, 'fault', {'drop_types': [27], 'drop_type_count': 1})
+    pointer(s, B)
+    s.advance(1_100_000)  # Allow B's periodic button mirror to reach A.
+    s.check('event_count', B, 'fault_drop_type', 1)
+    s.expect_report(A, REL_MOUSE_ID, host_mouse(relative=True))
+    helper.send(frame(5, 'Q', SESSION))
+    helper.read()  # Drain any status queued during the drag.
+    helper.ownership(False)
+    # A recovered release must end status-only polling before any new input.
+    helper.reply(helper.query(), x=11000)
+    event(s, B, x=1, absolute=(11001, 12345))
+
+
 def uc_malformed(s, invalid):
     helper = setup(s, enable=invalid != 'no opt-in')
     data = bytearray(frame(9, 'QB', SESSION, 1))
@@ -665,7 +684,7 @@ def main():
               for source in (A, B) for split in (True, False)]
     cases += [(trackpad_return, {'move': move}) for move in (False, True)]
     cases += [(case, {}) for case in
-              (uc_stale_return, uc_switch, uc_reconnect, uc_buttons,
+              (uc_stale_return, uc_switch, uc_reconnect, uc_buttons, uc_lost_release,
                right_edge_guards, right_edge_modes, stale_position_and_reconnect,
                keepawake_controls, keepawake_timeout,
                explicit_switch, entry_guards, unarmed, no_helper)]

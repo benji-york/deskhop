@@ -329,16 +329,11 @@ void handle_mouse_buttons_sync_msg(uart_packet_t *packet, device_t *state) {
     state->pointer_return.peer_routes = packet->data[2] == 1;
     state->peer_mouse_buttons = packet->data[0];
     state->mouse_buttons = combined_mouse_buttons(state);
-    /* A detach must release only that source. Periodic state mirrors do not
-     * manufacture input/activity or replay an ordinary physical report. */
-    if (packet->data[1] && before != state->mouse_buttons && CURRENT_BOARD_IS_ACTIVE_OUTPUT) {
+    /* End an existing handoff drag on a recovered release, too. Do not
+       start a handoff or manufacture a press from an idle mirror. */
+    if ((before & ~state->mouse_buttons) && CURRENT_BOARD_IS_ACTIVE_OUTPUT)
         pointer_return_input(state, 0, before);
-        bool relative = mouse_uses_relative_mode(state);
-        mouse_report_t report = {.buttons = state->mouse_buttons,
-            .x = relative ? 0 : state->pointer_x, .y = relative ? 0 : state->pointer_y,
-            .mode = relative ? RELATIVE : ABSOLUTE};
-        queue_mouse_report_critical(&report, state);
-    }
+    reconcile_mouse_releases(state);
 }
 
 /* Apply position-neutral mouse input at the active board's authoritative
